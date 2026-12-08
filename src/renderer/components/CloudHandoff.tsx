@@ -495,7 +495,12 @@ function CloudHandoffPopover({
         className="cloud-pop"
         role="dialog"
         aria-label="Cloud hand-off"
-        style={{ top: anchor.bottom + 8, right: Math.max(8, window.innerWidth - anchor.right) }}
+        style={{
+          top: anchor.bottom + 8,
+          right: Math.max(8, window.innerWidth - anchor.right),
+          // The agent list grows with the tab; keep the panel inside the window and scroll it.
+          maxHeight: Math.max(160, window.innerHeight - anchor.bottom - 16),
+        }}
       >
         <div className="cloud-pop__head">
           <div className="cloud-pop__title">

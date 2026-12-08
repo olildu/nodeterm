@@ -19502,7 +19502,11 @@ body.focus-mode .dock:hover {
   flex-direction: column;
   gap: 12px;
   font-size: 12.5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
+/* In a scrolling flex column children would otherwise shrink (the agent list clips with overflow:hidden). */
+.cloud-pop > * { flex-shrink: 0; }
 .cloud-pop__title { font-size: 14px; font-weight: 600; }
 .cloud-pop__sub, .cloud-pop__row-sub, .cloud-pop__agent-sub {
   color: var(--muted, rgba(var(--tint-rgb), 0.55));
