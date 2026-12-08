@@ -70,6 +70,7 @@ import {
   wheelGestureReporting
 } from './wheel-gesture'
 import { isBrowserRuntime } from '@renderer/bridge/runtime'
+import { useRemoteControl } from '@renderer/state/remoteControl'
 import { WheelZoomBurstLimiter, clampWheelZoomSpeed, nextWheelZoom } from './wheel-zoom'
 import { canCopyFilesToClipboard, selectedLocalFilePaths } from './canvas-file-copy'
 import {
@@ -155,8 +156,6 @@ import { CommandPalette, type Command } from '../components/CommandPalette'
 import { Tooltip } from '../components/Tooltip'
 import {
   IconBranch,
-  IconBroadcast,
-  IconChat,
   IconCanvasView,
   IconClose,
   IconCollapse,
@@ -200,7 +199,6 @@ import {
   SettingsPage,
   SourceControlPanel,
   ExplorerPanel,
-  LiveChatDrawer,
   ShortcutsPanel,
   OnboardingFlow,
   DictationOverlay,
@@ -290,7 +288,6 @@ import { peerApprovalView } from '@shared/remote/approval'
 import { admitPendingPeer } from '../lib/pendingPeerAdmission'
 import { SAS_COMPARE_HINT } from '@shared/remote/sas'
 import { promptDialog } from '../components/promptDialog'
-import { UpgradeDialog } from '../components/UpgradeDialog'
 import { AnnouncementPopup } from '../components/AnnouncementPopup'
 import { ProjectLimitDialog } from '../components/ProjectLimitDialog'
 import {
@@ -301,21 +298,6 @@ import {
 } from '../lib/projectLimitGate'
 import { countOpenProjects, decideOpen } from '@shared/project-limit'
 import { opensProject, type OpenAction } from '../lib/projectOpens'
-import { LiveLinkDialog } from '../components/LiveLinkDialog'
-import { requireProOr } from '../state/upgradeGate'
-import { startWatchLinkSync, useWatchLinks } from '../state/watchLinks'
-import { liveLinkNoticeEffect } from '../lib/liveLink'
-import {
-  liveLinkCommands,
-  liveLinkMenuItemsFor,
-  liveLinkPrepare,
-  liveLinkRemoteFacts,
-  openLiveLink,
-  stopAllConfirm,
-  stopAllLiveLinks,
-  type LiveLinkAvailabilityFacts,
-  type LiveLinkTarget
-} from '../lib/liveLinkEntry'
 import { RemotePicker } from '../components/RemotePicker'
 import { WorktreeDialog } from '../components/WorktreeDialog'
 import { SpawnTeamDialog } from '../components/SpawnTeamDialog'
@@ -330,6 +312,7 @@ import {
   waitingBeforeRestart
 } from '../lib/nextNeedingYou'
 import { liveProjectJumpTarget, projectJumpDigit } from '../lib/projectJump'
+import { adjacentProjectId } from '../lib/projectCycle'
 import {
   liveZoomShortcutAction,
   liveZoomShortcutContext,
@@ -344,6 +327,7 @@ import {
   normalizeTerminalFontSize,
   patchProjectFontSize,
   requestTerminalFontZoom,
+  fontZoomNoticeText,
   type TerminalFontZoomRequest
 } from '../terminal/terminal-font-zoom'
 import { isMacPlatform, isWindowsPlatform } from '@shared/platform-utils'
@@ -510,15 +494,6 @@ import { opensInEditor } from '../lib/openTarget'
 import { displacedFilesPatch } from '../lib/filesNode'
 import { newEntryPath, parentDir } from '../lib/explorerCreate'
 import {
-  liveChatShown,
-  nextLiveChat,
-  readLiveChatLink,
-  readLiveChatPinned,
-  writeLiveChatLink,
-  writeLiveChatPinned,
-  type LiveChatState
-} from '../lib/liveChatPin'
-import {
   explorerIsOpen,
   nextExplorerPin,
   nextExplorerShow,
@@ -562,7 +537,13 @@ import { useTerminalFocus } from '../state/terminalFocus'
 import { useCodexIdentity, codexFallbackText } from '../state/codexIdentity'
 import { useTeamAccessEvents } from '../state/teamAccess'
 import { useAgentNodes } from '../state/agentNodes'
-import { SubagentNode } from '../nodes/SubagentNode'
+import {
+  openSubagentCard,
+  parentHidesFanout,
+  SUBAGENT_FANOUT_HIDDEN_TEXT,
+  type OpenSubagentDetail
+} from '../lib/subagentRows'
+import { SubagentNode, subagentCardSize } from '../nodes/SubagentNode'
 import { LoopNode } from '../nodes/LoopNode'
 import type { NormalizedAgentEvent } from '@shared/agents/normalize'
 import {
@@ -957,7 +938,7 @@ import {
   createCodexAccountLoginNode,
   createSystemLoginNode,
   isAccountLoginNode,
-  systemAccountDisplay,
+  systemAccountDisplayOn,
   createAgentNode,
   createBrowserNode,
   createDinoNode,
@@ -1834,6 +1815,14 @@ export function Canvas() {
   // out of context (e.g. on the next load of that project, hours on).
   const pendingLinkRef = useRef<{ projectId: string; open: LinkOpen; at: number } | null>(null)
   const linkCreateRef = useRef<(open: LinkOpen) => void>(() => {})
+  const pendingKanbanCreateRef = useRef<{
+    projectId: string
+    choice: KanbanCreateChoice
+    columnId: string | null
+  } | null>(null)
+  const kanbanCreateRef = useRef<(choice: KanbanCreateChoice, columnId: string | null) => void>(
+    () => {}
+  )
   // One-shot: the next active-project load keeps the CURRENT camera instead of applying the
   // project's saved viewport. Set by reloadActiveProject (in-place external-change reload).
   const preserveViewportRef = useRef(false)
@@ -1887,11 +1876,14 @@ export function Canvas() {
   // what Source Control opens on (same selection source — `n.selected` — the context-menu/delete
   // paths read).
   const selectedGroupIdForScm = useMemo(() => selectedScmGroupId(nodes), [nodes])
-  // Clipboard failures reach us as a window event (the bridge stub has no React handle).
+  // Clipboard failures reach us as a window event (the bridge stub has no React handle). An `info`
+  // one is a receipt from outside Canvas (a quote added to another node's terminal,
+  // lib/addQuoteToNode.ts): the fading info strip, not the warning banner.
   useEffect(() => {
     const onToast = (e: Event): void => {
       const detail = (e as CustomEvent<{ kind: string; message: string }>).detail
       if (detail?.kind === 'error') setCopyError(detail.message)
+      else if (detail?.kind === 'info' && typeof detail.message === 'string') setNotice({ kind: 'info', text: detail.message })
     }
     window.addEventListener('nodeterm:toast', onToast)
     return () => window.removeEventListener('nodeterm:toast', onToast)
@@ -2916,6 +2908,8 @@ export function Canvas() {
       const ROW_H = 140
       childIds.forEach((cid, i) => {
         const v = agentById[cid]
+        // A user resize wins; opened, a card showing the subagent's conversation gets room to read it.
+        const size = subagentCardSize(v, cid, !!ephExpanded[cid], ephSizes[cid])
         eNodes.push({
           id: cid,
           type: 'subagent',
@@ -2933,7 +2927,9 @@ export function Canvas() {
           draggable: true,
           selectable: false, // see the loop card above
           selected: ephSelId === cid,
-          ...dims(cid, 230, 480, 96, 340),
+          width: size.width,
+          height: size.height,
+          style: { width: size.width, height: size.height },
           data: {
             title: v.label ?? '',
             color: accent,
@@ -3605,6 +3601,11 @@ export function Canvas() {
           pendingLinkRef.current = null
           if (Date.now() - pendingLink.at < PENDING_LINK_MAX_MS) linkCreateRef.current(pendingLink.open)
         }
+        const pendingKanbanCreate = pendingKanbanCreateRef.current
+        if (pendingKanbanCreate && pendingKanbanCreate.projectId === project.id) {
+          pendingKanbanCreateRef.current = null
+          kanbanCreateRef.current(pendingKanbanCreate.choice, pendingKanbanCreate.columnId)
+        }
         // Consume a cross-project focus request (notification click on a background node).
         const pending = pendingFocusRef.current
         if (pending) {
@@ -3954,186 +3955,8 @@ export function Canvas() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refs are read at call time
   }, [api, persist])
 
-  // ── Live links (Task 17) ────────────────────────────────────────────────────────────────────
-  // A browser view of ONE terminal. The store (state/watchLinks) mirrors this machine's core
-  // registry — `window.nodeTerminal`, never a relay session's api: links are made on the machine
-  // that runs the terminal. Started ONCE per Canvas mount; without it the store stays empty and no
-  // LIVE chip ever appears. What a notice does is lib/liveLink's `liveLinkNoticeEffect` (tested
-  // there): the info strip — `not-persistent` and `control-locked` stay on screen — and, for
-  // `control-taken` (a security event), an OS notification under the notification consent alone — not
-  // the agent-done preference — once per link per 5 s.
-  const liveNotifyAtRef = useRef(new Map<string, number>())
-  useEffect(
-    () =>
-      startWatchLinkSync(window.nodeTerminal, (n) => {
-        const fx = liveLinkNoticeEffect(n, useSettings.getState().settings, Date.now(), liveNotifyAtRef.current)
-        if (fx.strip) setNotice({ kind: 'info', ...fx.strip })
-        if (fx.os) void window.nodeTerminal.notify(fx.os)
-      }),
-    []
-  )
-  // The Live chat drawer (lib/liveChatPin — the Explorer's pin pattern, its own keys): which link it
-  // follows and whether it is docked are this machine's view state, in localStorage only. Opened by
-  // the popover's "Open chat" (`nodeterm:live-chat`, `{ linkId }` — this is its ONE listener, pinned
-  // in lib/nodeterm-events.test.ts) and by the palette's "Live chat".
-  const [liveChat, setLiveChat] = useState<LiveChatState>(() => ({
-    pinned: readLiveChatPinned(),
-    dismissed: false,
-    open: false,
-    linkId: readLiveChatLink()
-  }))
-  // A primitive count, not the list: a push about one link's viewers must not re-render the canvas.
-  // A pinned drawer is rendered only while a link is live (`liveChatShown`); the pin is kept.
-  const liveLinkCount = useWatchLinks((s) => s.links.length)
-  const liveChatRef = useRef(liveChat)
-  liveChatRef.current = liveChat
-  useEffect(() => {
-    const on = (e: Event): void => {
-      const linkId = (e as CustomEvent<{ linkId?: unknown }>).detail?.linkId
-      if (typeof linkId !== 'string' || !linkId) return
-      // Open chat on a chip IS a pick: the drawer comes back to this link next time.
-      writeLiveChatLink(linkId)
-      setLiveChat((s) => nextLiveChat(s, { kind: 'open', linkId }))
-    }
-    window.addEventListener('nodeterm:live-chat', on)
-    return () => window.removeEventListener('nodeterm:live-chat', on)
-  }, [])
-  const pickLiveChatLink = useCallback((linkId: string) => {
-    writeLiveChatLink(linkId)
-    setLiveChat((s) => nextLiveChat(s, { kind: 'open', linkId }))
-  }, [])
-  const closeLiveChat = useCallback(() => setLiveChat((s) => nextLiveChat(s, { kind: 'close' })), [])
-  const toggleLiveChatPin = useCallback(() => {
-    setLiveChat((s) => {
-      const next = nextLiveChat(s, { kind: 'pin' })
-      writeLiveChatPinned(next.pinned)
-      return next
-    })
-  }, [])
-  /** True while a kanban card modal is open (either board): the drawer then sits above its scrim. */
+  /** True while a kanban card modal is open (either board): a check-feed popup waits for it. */
   const [cardModalOpen, setCardModalOpen] = useState(false)
-  const [liveLinkDialog, setLiveLinkDialog] = useState<LiveLinkTarget | null>(null)
-  const closeLiveLinkDialog = useCallback(() => setLiveLinkDialog(null), [])
-  /** The facts the ONE availability rule reads, for the node's OWN project (H4): a node of a relay
-   *  tab — shown on the Omni board or in the sidebar while a local tab is active — is judged by the
-   *  relay session, not by whichever tab is on screen. Read at call time, never memoized. */
-  const liveLinkFacts = useCallback(
-    (projectId: string): LiveLinkAvailabilityFacts => ({
-      serverEdition: isBrowserRuntime(),
-      source: sessionForProject(projectId).source,
-      activeLinks: useWatchLinks.getState().links.length
-    }),
-    []
-  )
-  /** Every entry point ends here: availability (with its reason in the info strip), THEN the Pro
-   *  gate, then the dialog — see lib/liveLinkEntry `openLiveLink`. */
-  const openLiveLinkFor = useCallback(
-    (target: LiveLinkTarget) =>
-      openLiveLink(
-        {
-          facts: liveLinkFacts,
-          requirePro: requireProOr,
-          show: setLiveLinkDialog,
-          notice: (text) => setNotice({ kind: 'info', text })
-        },
-        target
-      ),
-    [liveLinkFacts]
-  )
-  // The card modal's "Share live link" action (it cannot reach Canvas state). Its detail names the
-  // card's PROJECT, so an Omni-board card of another tab is judged by its own session.
-  useEffect(() => {
-    const on = (e: Event): void => {
-      const d = (e as CustomEvent<{ nodeId?: unknown; title?: unknown; projectId?: unknown }>).detail
-      if (typeof d?.nodeId !== 'string' || typeof d.projectId !== 'string') return
-      const title = typeof d.title === 'string' && d.title.trim() ? d.title : 'Terminal'
-      openLiveLinkFor({ nodeId: d.nodeId, title, projectId: d.projectId })
-    }
-    window.addEventListener('nodeterm:live-link', on)
-    return () => window.removeEventListener('nodeterm:live-link', on)
-  }, [openLiveLinkFor])
-  /**
-   * The "Share live link…" row for one node — ONE builder behind the canvas node menu, the
-   * sessions-sidebar row of ANY project, and both boards' card menus (R49). The active project's
-   * node comes from the live canvas; any other project's from its stored copy: a link does not
-   * need the node on screen (core attaches join-only). Declared before `selectionItems`, which
-   * lists it in its deps (a stale closure otherwise).
-   */
-  const liveLinkMenuItems = useCallback(
-    (nodeId: string, projectId?: string): MenuItem[] => {
-      const store = useProjects.getState()
-      // The composition (which project, which node, whose facts) is lib/liveLinkEntry's, where it is
-      // behaviour-tested: the facts are the NODE's project's, never the active tab's (D2/M1).
-      return liveLinkMenuItemsFor({
-        nodeId,
-        projectId,
-        activeProjectId: store.activeProjectId,
-        live: nodesRef.current,
-        stored: (pid) => store.getProject(pid)?.nodes,
-        hidden: useSettings.getState().settings.hiddenNodeMenuItems,
-        facts: liveLinkFacts,
-        icon: <IconBroadcast />,
-        open: openLiveLinkFor
-      })
-    },
-    [liveLinkFacts, openLiveLinkFor]
-  )
-  /**
-   * R47: before core looks the node up, publish pending edits of the canvas on screen — a node
-   * opened seconds ago is not in the saved project yet and would answer `node-missing`. The same
-   * rule a board comment's delivery uses (`syncMessageScope`): never saved over an unresolved
-   * external-edit conflict. A background project's node needs no flush: its stored copy is what was
-   * last written.
-   */
-  const liveLinkPrepareFor = useCallback(
-    (target: LiveLinkTarget) => (): Promise<string | null> =>
-      liveLinkPrepare({
-        needed:
-          target.projectId === useProjects.getState().activeProjectId &&
-          dirtyRef.current &&
-          nodesRef.current.some((n) => n.id === target.nodeId),
-        conflict: !!conflictRef.current,
-        save: persist
-      }),
-    [persist]
-  )
-
-  /** R63: the create dialog's "only while open" note reads the LOCAL core's session protection — the
-   *  core that hosts the link (never a relay tab's peer). Stable, so the dialog reads it once. */
-  const readLocalPersistence = useCallback(() => localSession.api.pty.tmuxStatus(), [])
-  /** Where the dialog's node runs — R63 (`remoteNode`) and the machine the Control warning names
-   *  (`sshTarget`) — from the NODE's own SSH binding first, then its project's (lib/liveLinkEntry).
-   *  The node is read from the live canvas for the active project, else the stored copy. */
-  const liveLinkRemoteFor = useCallback((target: LiveLinkTarget) => {
-    const store = useProjects.getState()
-    const project = store.getProject(target.projectId)
-    return liveLinkRemoteFacts({
-      nodeId: target.nodeId,
-      projectId: target.projectId,
-      activeProjectId: store.activeProjectId,
-      live: nodesRef.current,
-      stored: project?.nodes,
-      projectSsh: project?.ssh?.server
-    })
-  }, [])
-
-  /** R48: "Stop all" revokes every link of the LICENSE — other machines' included — and cannot be
-   *  undone, so the palette asks first, with the same sentence and danger button as Settings. R62:
-   *  what it reached is ALWAYS said — a success too, since with no link listed here nothing else on
-   *  screen changes, and a server call that failed leaves other machines' links running. */
-  const confirmStopAllLiveLinks = useCallback(
-    () =>
-      setConfirm(
-        stopAllConfirm({
-          close: () => setConfirm(null),
-          stop: () =>
-            void stopAllLiveLinks(() => window.nodeTerminal.watchLink.revokeAll()).then((r) =>
-              setNotice({ kind: r.ok ? 'info' : 'error', text: r.text })
-            )
-        })
-      ),
-    [setConfirm]
-  )
 
   /** Re-runs the active-project load effect by bumping the store's `reloadNonce`.
    *
@@ -5414,6 +5237,11 @@ export function Canvas() {
   // Feed per-session context-window fill from main into the transient store.
   useEffect(() => {
     return window.nodeTerminal.context.onUpdate((u) => useContextWindow.getState().set(u))
+  }, [])
+
+  // Claude Remote Control on/off per node (transcript-read in core) into its transient store.
+  useEffect(() => {
+    return window.nodeTerminal.context.onRemoteControl((u) => useRemoteControl.getState().set(u))
   }, [])
 
   // Prevent a stray file drop (outside a terminal body) from navigating the whole window to
@@ -10804,6 +10632,26 @@ export function Canvas() {
     return true
   }, [switchProject])
 
+  // `project.next` / `project.prev` (Ctrl+Tab / Ctrl+Shift+Tab): Chrome-style cycling through the
+  // OPEN project tabs, wrapping at both ends. With the global swimlane kanban up it scrolls to
+  // the neighbouring swimlane instead, the same substitution the ⌘1-9 jump makes above.
+  const cycleProject = useCallback((dir: 1 | -1): boolean => {
+    const { projects, activeProjectId: current } = useProjects.getState()
+    const globalKanban = isGlobalKanbanOpen()
+    const from = globalKanban
+      ? useViewMode.getState().highlightedSwimlaneId ?? current
+      : current
+    const targetId = adjacentProjectId(projects, from, dir)
+    if (!targetId) return false
+    if (globalKanban) {
+      useViewMode.getState().setHighlightedSwimlaneId(targetId)
+      window.dispatchEvent(new CustomEvent('nodeterm:swimlane-jump', { detail: { projectId: targetId } }))
+      return true
+    }
+    switchProject(targetId)
+    return true
+  }, [switchProject])
+
   const copyGesture = useCallback((e: GlobalKeyEvent): boolean => {
     if (!((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'c')) return false
     // Native text selection wins (markdown, editor and terminal keep their normal copy path).
@@ -11138,6 +10986,8 @@ export function Canvas() {
       'panel.sourceControl': () => { setScOpen((v) => !v); return true },
       'panel.sessions': () => { toggleSessionsPin(); return true },
       'app.reopenLastClosed': reopenLastClosedCommand,
+      'project.next': () => cycleProject(1),
+      'project.prev': () => cycleProject(-1),
       'canvas.undo': () => { undo(); return true },
       'canvas.redo': () => { redo(); return true },
       'canvas.goBack': () => { goBack(); return true },
@@ -11395,10 +11245,30 @@ export function Canvas() {
     const onFontZoom = (e: Event): void => {
       const d = (e as CustomEvent<TerminalFontZoomRequest>).detail
       if (!d?.nodeId) return
+      const globalSize = useSettings.getState().settings.fontSize
       const node = nodesRef.current.find((n) => n.id === d.nodeId)
-      if (!node || node.type !== 'terminal') return
+      if (!node) {
+        // Not on THIS canvas: a global-board card of another project. Its size is stored content,
+        // so write it through the store's own-write path (like the icon of an off-canvas node), then
+        // persist. A relay tab's node belongs to the host's core and stays untouched.
+        const st = useProjects.getState()
+        const owner = nodeOwner(st.projects, d.nodeId)
+        const stored = owner?.nodes.find((n) => n.id === d.nodeId)
+        if (!owner || owner.remote || !stored || (stored.kind ?? 'terminal') !== 'terminal') return
+        const storedPrev = normalizeTerminalFontSize(stored.terminalFontSize)
+        const storedNext = nextTerminalFontSizeOverride(d.action, storedPrev, globalSize)
+        const storedText = fontZoomNoticeText(d.action, storedPrev, storedNext, globalSize)
+        if (storedText) setNotice({ kind: 'info', text: storedText })
+        if (storedNext === storedPrev) return
+        st.applyOwnNodeMutation(owner.id, { op: 'upsert', node: { ...stored, terminalFontSize: storedNext } })
+        void persist()
+        return
+      }
+      if (node.type !== 'terminal') return
       const prev = normalizeTerminalFontSize(node.data.terminalFontSize)
-      const next = nextTerminalFontSizeOverride(d.action, prev, useSettings.getState().settings.fontSize)
+      const next = nextTerminalFontSizeOverride(d.action, prev, globalSize)
+      const noticeText = fontZoomNoticeText(d.action, prev, next, globalSize)
+      if (noticeText) setNotice({ kind: 'info', text: noticeText })
       if (next === prev) return
       setNodes((ns) =>
         ns.map((n) => (n.id === d.nodeId ? { ...n, data: { ...n.data, terminalFontSize: next } } : n))
@@ -11419,7 +11289,7 @@ export function Canvas() {
     }
     window.addEventListener(TERMINAL_FONT_ZOOM_EVENT, onFontZoom)
     return () => window.removeEventListener(TERMINAL_FONT_ZOOM_EVENT, onFontZoom)
-  }, [setNodes, markDirty, nodesRef])
+  }, [setNodes, markDirty, nodesRef, persist])
 
   // Apply the accent color as a CSS variable.
   useEffect(() => {
@@ -11465,7 +11335,6 @@ export function Canvas() {
       toggleCollapseNodes,
       toggleMarkdown,
       reloadTerminals,
-      liveLinkMenuItems: (nodeId) => liveLinkMenuItems(nodeId),
       branchClaude,
       transferConversation,
       restartAgentNode,
@@ -11492,7 +11361,6 @@ export function Canvas() {
       toggleCollapseNodes,
       toggleMarkdown,
       reloadTerminals,
-      liveLinkMenuItems,
       branchClaude,
       transferConversation,
       restartAgentNode,
@@ -11523,13 +11391,11 @@ export function Canvas() {
   const nodeActionCtxFor = useCallback(
     (projectId: string): NodeActionCtx => {
       const writes = nodeWritesFor(projectId)
-      const liveLink = (nodeId: string): MenuItem[] => liveLinkMenuItems(nodeId, projectId)
       if (liveCanvasHolds(nodesProjectIdRef.current, useProjects.getState().activeProjectId, projectId)) {
         return {
           ...liveNodeActionCtx(),
           setNodesColor: writes.setColor,
-          pickNodeIcon: writes.pickIcon,
-          liveLinkMenuItems: liveLink
+          pickNodeIcon: writes.pickIcon
         }
       }
       const project = useProjects.getState().getProject(projectId)
@@ -11542,7 +11408,6 @@ export function Canvas() {
         grokModels: () => grokModelList(),
         cursorModels: () => cursorModelList(),
         writes,
-        liveLinkMenuItems: liveLink,
         connectedProjectIdForHost,
         refuse: () =>
           window.dispatchEvent(
@@ -11550,7 +11415,7 @@ export function Canvas() {
           )
       })
     },
-    [nodeWritesFor, liveLinkMenuItems, liveNodeActionCtx, gatewayModels, gatewayStatus, gatewayError, connectedProjectIdForHost]
+    [nodeWritesFor, liveNodeActionCtx, gatewayModels, gatewayStatus, gatewayError, connectedProjectIdForHost]
   )
 
   /** A kanban card's rows from the node builder (BOARD_NODE_ACTION_IDS), for a node of `projectId`. */
@@ -11654,9 +11519,16 @@ export function Canvas() {
       const accounts = accountsForProject(useSettings.getState().settings.claudeAccounts, project)
       // The system entry shows the user's custom label / detected email so it stays
       // distinguishable from managed accounts (falls back to "System account").
-      const systemLabel = systemAccountDisplay(
-        useSettings.getState().settings.systemAccountLabel,
-        useSystemAccount.getState().email
+      // On an SSH project the system row is the HOST's `~/.claude`, so it is named after the host
+      // (its detected email when known) — never after this machine's label or login.
+      const projectHostKey = project?.ssh ? sshHostKey(project.ssh.server) : undefined
+      const systemLabel = systemAccountDisplayOn(
+        projectHostKey,
+        {
+          label: useSettings.getState().settings.systemAccountLabel,
+          email: useSystemAccount.getState().email
+        },
+        projectHostKey ? useSystemAccount.getState().remoteEmails[projectHostKey] : undefined
       )
       // ✓ marks what a bare "New Claude" resolves to: the project default while it still
       // exists, else the system account (mirrors resolveNewNodeAccount's stale-id guard).
@@ -11677,9 +11549,10 @@ export function Canvas() {
         .settings.codexAccounts.filter(
           (a) => !a.pending && (codexHostKey ? a.host === codexHostKey : !a.host)
         )
-      const codexSystemLabel = systemAccountDisplay(
-        undefined,
-        useSystemCodexAccount.getState().email
+      const codexSystemLabel = systemAccountDisplayOn(
+        codexHostKey,
+        { email: useSystemCodexAccount.getState().email },
+        codexHostKey ? useSystemCodexAccount.getState().remoteEmails[codexHostKey] : undefined
       )
       const itemForBuiltin = (aid: (typeof BUILTIN_AGENT_IDS)[number]): MenuItem => {
         // Claude gets an account picker submenu when ≥1 account exists. The System row is an
@@ -12371,8 +12244,11 @@ export function Canvas() {
     useTeamStations.getState().set(teamStations)
   }, [teamStations])
   const globalKanbanLive = useMemo(
-    () => activeProjectId ? { projectId: activeProjectId, sessions: kanbanSessions, teams: teamStations } : null,
-    [activeProjectId, kanbanSessions, teamStations]
+    () =>
+      activeProjectId && renderedProjectId === activeProjectId
+        ? { projectId: activeProjectId, sessions: kanbanSessions, teams: teamStations }
+        : null,
+    [activeProjectId, renderedProjectId, kanbanSessions, teamStations]
   )
 
   // Create a node from the board's per-column "+ New" menu: it lands on the canvas (view
@@ -12422,6 +12298,9 @@ export function Canvas() {
                 targetProjectId
               )
       setNodes((ns) => [...ns, node])
+      if (!nodesRef.current.some((n) => n.id === node.id)) {
+        nodesRef.current = [...nodesRef.current, node]
+      }
       const board = project?.kanban ?? defaultKanban(targetProjectId)
       if (columnId) {
         // The node goes on the wire BEFORE the card that names it (spec §2 batch order).
@@ -12454,6 +12333,7 @@ export function Canvas() {
     },
     [emptyNodePos, setNodes, markDirty, castNewNodeNow]
   )
+  kanbanCreateRef.current = createNodeInColumn
 
   // ---- GitHub issue → agent session ("Start with agent ▸") ----
   /**
@@ -13214,18 +13094,23 @@ export function Canvas() {
   useEffect(() => {
     const handler = (e: CustomEvent<{ projectId: string; choice: KanbanCreateChoice; columnId: string | null }>) => {
       const { projectId, choice, columnId } = e.detail
+      if (
+        projectId === useProjects.getState().activeProjectId &&
+        canCreateOnCanvas(nodesProjectIdRef.current, projectId) &&
+        flowLanding.holds(projectId) &&
+        !loadingRef.current
+      ) {
+        createNodeInColumn(choice, columnId)
+        return
+      }
+      pendingKanbanCreateRef.current = { projectId, choice, columnId }
       if (projectId !== useProjects.getState().activeProjectId) {
         switchProject(projectId)
-        // Project switch is a synchronous store update but React Flow remount is async.
-        // Next tick is enough for the new canvas to be mounted; the previous 120 ms was a guess.
-        setTimeout(() => createNodeInColumn(choice, columnId), 50)
-      } else {
-        createNodeInColumn(choice, columnId)
       }
     }
     window.addEventListener('nodeterm:create-node' as never, handler as never)
     return () => window.removeEventListener('nodeterm:create-node' as never, handler as never)
-  }, [createNodeInColumn, switchProject])
+  }, [createNodeInColumn, switchProject, flowLanding])
 
 // Delete a session from the board — same confirm + teardown as the canvas Delete key.
   const deleteNodeFromKanban = useCallback(
@@ -13241,6 +13126,32 @@ export function Canvas() {
       })
     },
     [deleteNodes]
+  )
+
+  // The board's multi-select Delete: ONE confirm for every selected card, then the same teardown.
+  // Ids are re-resolved against the live nodes at click AND at confirm time — a card deleted from
+  // elsewhere while the dialog was up is simply not there to delete.
+  const deleteNodesFromKanban = useCallback(
+    (nodeIds: string[]) => {
+      const live = (): string[] => {
+        const have = new Set(nodesRef.current.map((n) => n.id))
+        return [...new Set(nodeIds)].filter((id) => have.has(id))
+      }
+      const ids = live()
+      if (ids.length === 0) return
+      if (ids.length === 1) {
+        deleteNodeFromKanban(ids[0])
+        return
+      }
+      setConfirm({
+        message: `Delete ${ids.length} cards? Open terminal sessions will end.`,
+        onConfirm: () => {
+          deleteNodes(live())
+          setConfirm(null)
+        }
+      })
+    },
+    [deleteNodes, deleteNodeFromKanban]
   )
 
   // Persist a browser card's navigation (url/title) from the modal webview back to the node.
@@ -17282,8 +17193,37 @@ export function Canvas() {
         void writeDisk()
       }
     }
-    const onGlobalDelete = (e: CustomEvent<{ projectId: string; nodeId: string }>) => {
-      const { projectId, nodeId } = e.detail
+    const onGlobalDelete = (e: CustomEvent<{ projectId: string; nodeId?: string; nodeIds?: string[] }>) => {
+      const { projectId } = e.detail
+      // A lane's multi-select Delete names several cards (`nodeIds`); one confirm covers them all.
+      if (Array.isArray(e.detail.nodeIds)) {
+        const asked = [...new Set(e.detail.nodeIds.filter((id): id is string => typeof id === 'string'))]
+        if (projectId === useProjects.getState().activeProjectId) {
+          deleteNodesFromKanban(asked)
+          return
+        }
+        const stored = (): string[] => {
+          const have = new Set(useProjects.getState().getProject(projectId)?.nodes.map((n) => n.id) ?? [])
+          return asked.filter((id) => have.has(id))
+        }
+        const ids = stored()
+        if (ids.length === 0) return
+        const only = ids.length === 1
+          ? useProjects.getState().getProject(projectId)?.nodes.find((n) => n.id === ids[0])?.title || 'this session'
+          : ''
+        setConfirm({
+          message: only
+            ? `Delete ${only}? Its terminal session will end.`
+            : `Delete ${ids.length} cards? Open terminal sessions will end.`,
+          onConfirm: () => {
+            closeStoredNodes(projectId, stored())
+            setConfirm(null)
+          }
+        })
+        return
+      }
+      const nodeId = e.detail.nodeId
+      if (typeof nodeId !== 'string') return
       if (projectId === useProjects.getState().activeProjectId) {
         deleteNodeFromKanban(nodeId)
         return
@@ -17318,7 +17258,7 @@ export function Canvas() {
       window.removeEventListener('nodeterm:global-delete' as never, onGlobalDelete as never)
       window.removeEventListener('nodeterm:global-set-icon' as never, onGlobalSetIcon as never)
     }
-  }, [renameSession, setNodes, markDirty, writeDisk, deleteNodeFromKanban, closeStoredNodes, nodeWritesFor])
+  }, [renameSession, setNodes, markDirty, writeDisk, deleteNodeFromKanban, deleteNodesFromKanban, closeStoredNodes, nodeWritesFor])
 
   // Sidebar "Name with AI": generate a title from the session's captured terminal output
   // (same BYO-agent path as the terminal node's ✦), then apply it via renameSession.
@@ -17538,8 +17478,6 @@ export function Canvas() {
                   void writeDisk()
                 }
               },
-              // Works for any project: a live link needs no node on screen (R49).
-              ...liveLinkMenuItems(id, projectId),
               { type: 'separator' },
               { label: 'End session', icon: <IconTrash />, danger: true, onClick: () => closeSession(projectId, id) }
             ]
@@ -17551,8 +17489,7 @@ export function Canvas() {
       renameSession,
       closeSession,
       writeDisk,
-      selectionItems,
-      liveLinkMenuItems
+      selectionItems
     ]
   )
 
@@ -18577,21 +18514,26 @@ export function Canvas() {
   // Jump to the node a peer is focused on. focusNodeById already handles the same-project focus and
   // the switch to another OPEN project; the closed-project case has to reopen the tab first and let
   // the active-project effect finish the focus (pendingFocusRef, same mechanism as a notification).
+  //
+  // Resolves whether it travelled: false for a project we cannot read (`blocked`) and for a reopen
+  // that was declined. Most callers ignore it; opening a subagent card does not (it must not pin a
+  // card on a canvas nobody went to).
   const travelToNode = useCallback(
-    (nodeId: string) => {
+    (nodeId: string): Promise<boolean> => {
       const { projects, activeProjectId: active } = useProjects.getState()
       const travel = nodeTravel(projects, active, nodeId)
-      if (travel.kind === 'blocked') return
+      if (travel.kind === 'blocked') return Promise.resolve(false)
       if (travel.kind === 'reopen') {
         pendingFocusRef.current = nodeId
         // Declined (a project handed to a hosted team stays closed): drop the staged focus so a
         // later reopen of that project does not jump to a node nobody asked for this time.
-        void reopenProject(travel.projectId).then((ok) => {
+        return reopenProject(travel.projectId).then((ok) => {
           if (!ok && pendingFocusRef.current === nodeId) pendingFocusRef.current = null
+          return ok
         })
-        return
       }
       focusNodeById(nodeId)
+      return Promise.resolve(true)
     },
     [focusNodeById, reopenProject]
   )
@@ -18601,23 +18543,6 @@ export function Canvas() {
   useEffect(() => {
     travelToNodeRef.current = travelToNode
   })
-
-  /** The Live chat drawer sits above a kanban card modal (z 57 over 55) — opened from the card's LIVE
-   *  chip — but never above Settings, which stays on top. `kanbanOpen` too: the per-project board
-   *  reports a closed modal on change, not on unmount, so a board closed with its card open would
-   *  leave the flag behind. */
-  const liveChatRaised = cardModalOpen && kanbanOpen && !settingsOpen
-
-  /** The Live chat drawer's "Go to terminal": a modal drawer gives way to the canvas first (its scrim
-   *  would cover the node); a docked one stays. The project switch, a closed project's reopen and the
-   *  board's "open the card" are `travelToNode`'s. */
-  const goToLiveChatNode = useCallback(
-    (nodeId: string) => {
-      if (!liveChatRef.current.pinned) setLiveChat((s) => nextLiveChat(s, { kind: 'close' }))
-      travelToNode(nodeId)
-    },
-    [travelToNode]
-  )
 
   // Prepare-for-update (Windows session host, issue #829). Opened from the update card or ⌘K via
   // `nodeterm:prepare-update`. `prepareUpdateAvailable` gates the ⌘K entry: the main process answers
@@ -19172,6 +19097,41 @@ export function Canvas() {
   // travelToNode, not focusNodeById, so a closed project's tab is reopened first).
   useEffect(() => window.nodeTerminal.onFocusNode(travelToNode), [travelToNode])
 
+  // A subagent row (sessions sidebar, the kanban card modal's list) asks for one card: go to its
+  // parent node the way every "go to node" does — `travelToNode` switches to, or reopens, the
+  // parent's project and frames it with setViewport, never fitView — then open (never close) and
+  // select the card. Nothing opens when the travel did not happen (a project we cannot read, a
+  // declined reopen): an open card is pinned, and a pin on a canvas nobody went to would keep it
+  // forever. Otherwise the card opens as soon as the travel STARTED (a switch is synchronous, a
+  // reopen once it was accepted), not when it lands: opening pins it, so the turn boundary cannot
+  // take it on the way, and the only thing that can (the parent going away) clears its flags with
+  // it. A card that is already gone is left alone. A parent whose eye hides its cards
+  // (`hideFanout`) gets the card opened all the same (it shows, open, when the person shows the
+  // cards) and an info strip saying where it is; the flag is persisted node data and is never
+  // cleared from here. It is read BEFORE the travel, while the live canvas still holds the project
+  // the flag was last toggled on.
+  useEffect(() => {
+    const handler = (e: CustomEvent<OpenSubagentDetail>): void => {
+      const d = e.detail
+      if (!d || typeof d.parentNodeId !== 'string' || typeof d.cardId !== 'string') return
+      const hidden = parentHidesFanout(
+        d.parentNodeId,
+        nodesRef.current,
+        nodeOwner(useProjects.getState().projects, d.parentNodeId)?.nodes
+      )
+      void travelToNode(d.parentNodeId).then(
+        (travelled) => {
+          if (travelled && openSubagentCard(useAgentNodes.getState(), d.parentNodeId, d.cardId) && hidden) {
+            setNotice({ kind: 'info', text: SUBAGENT_FANOUT_HIDDEN_TEXT })
+          }
+        },
+        () => {}
+      )
+    }
+    window.addEventListener('nodeterm:open-subagent' as never, handler as never)
+    return () => window.removeEventListener('nodeterm:open-subagent' as never, handler as never)
+  }, [travelToNode])
+
   // Memory pressure (core/memory-pressure.ts, pushed by the shell): run the renderer's reclaim
   // levers. Both are idempotent and cost only warmth — a reclaimed hidden context re-grants on its
   // next visibility transition, a dropped park re-mounts as an ordinary warm reattach — and the
@@ -19692,21 +19652,6 @@ export function Canvas() {
             )
           ]),
       { id: 'save', label: 'Save', icon: <IconSave />, run: () => void persist() },
-      // Live links: Manage (the Settings section), and Stop all — which CONFIRMS (R48).
-      ...liveLinkCommands({
-        activeLinks: useWatchLinks.getState().links.length,
-        entitled: useEntitlement.getState().isPremium,
-        serverEdition: isBrowserRuntime(),
-        icon: <IconBroadcast />,
-        chatIcon: <IconChat />,
-        manage: () => {
-          setSettingsSection('live-links')
-          setSettingsNonce((n) => n + 1)
-          setSettingsOpen(true)
-        },
-        openChat: () => setLiveChat((s) => nextLiveChat(s, { kind: 'open' })),
-        confirmStopAll: confirmStopAllLiveLinks
-      }),
       // Hidden when the canvas has no restartable agent node — the row would have nothing to act
       // on. `hint` is searchable, so "new model" / "update" find it too.
       ...(hasRestartableAgents()
@@ -19836,7 +19781,6 @@ export function Canvas() {
     hostedBookmarks,
     copyHostedInviteCode,
     forgetHostedTeam,
-    confirmStopAllLiveLinks,
     shareBlockedReason,
     openShareWithTeam,
     prepareUpdateAvailable
@@ -20148,6 +20092,7 @@ export function Canvas() {
           onRenameNode={renameNodeFromKanban}
           onEditSticky={editStickyText}
           onDeleteNode={deleteNodeFromKanban}
+          onDeleteNodes={deleteNodesFromKanban}
           onModalNodeChange={setKanbanModalNode}
           onBrowserNav={browserNavFromKanban}
           onSetIcon={setActiveCardIcon}
@@ -20705,19 +20650,6 @@ export function Canvas() {
         />
       )}
 
-      {liveChatShown(liveChat, liveLinkCount) && (
-        <LiveChatDrawer
-          linkId={liveChat.linkId}
-          pinned={liveChat.pinned}
-          raised={liveChatRaised}
-          beside={liveChat.pinned && explorerOpen && explorer.pinned && !liveChatRaised}
-          onPickLink={pickLiveChatLink}
-          onClose={closeLiveChat}
-          onTogglePin={toggleLiveChatPin}
-          onGoToNode={goToLiveChatNode}
-        />
-      )}
-
       <SessionsSidebar
         open={sessionsOpen}
         pinned={sessionsPinned}
@@ -20962,7 +20894,6 @@ export function Canvas() {
         />
       )}
 
-      <UpgradeDialog />
       {/* The surfaces below are not on the dialog stack, so the popup is told about them here: it
           must not land on the setup tour, Settings, the palette, a dictation in progress, …. The
           kanban card modal registers on the stack itself; `cardModalOpen` is belt and braces. */}
@@ -20985,30 +20916,6 @@ export function Canvas() {
       {/* The free-tier limit moment (docs/project-limit.md). Close is the ordinary non-destructive close — never
           `endSessions`: the limit only ever blocks a NEW open, it never ends anything. */}
       <ProjectLimitDialog onCloseProject={(id) => performCloseProject(id)} />
-      {liveLinkDialog && (
-        <LiveLinkDialog
-          key={`${liveLinkDialog.projectId}:${liveLinkDialog.nodeId}`}
-          nodeId={liveLinkDialog.nodeId}
-          title={liveLinkDialog.title}
-          surface={
-            isBrowserRuntime()
-              ? 'server'
-              : sessionForProject(liveLinkDialog.projectId).source === 'relay'
-                ? 'relay'
-                : 'desktop'
-          }
-          // R63: a node in a HOST's tmux gets a viewer client of its own (the "only while open" note
-          // is about this machine's local terminals); the Control warning names where a
-          // controller's commands run. Both from where the NODE runs, not only its project.
-          {...liveLinkRemoteFor(liveLinkDialog)}
-          readPersistence={readLocalPersistence}
-          prepare={liveLinkPrepareFor(liveLinkDialog)}
-          // No license layer in the Server Edition (R43): never an Upgrade button there.
-          onUpgrade={isBrowserRuntime() ? undefined : () => void useEntitlement.getState().upgrade('pro')}
-          onClose={closeLiveLinkDialog}
-        />
-      )}
-
       {remotePicker && (
         <RemotePicker
           x={remotePicker.x}

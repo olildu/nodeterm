@@ -133,6 +133,7 @@ describe('every CSS variable resolves', () => {
     '--cmascot-sheet-w',
     '--cmascot-sheet-h', // notch HUD sprite sheets
     '--swimlane-color', // GlobalKanbanView swimlane left border, per project
+    '--chat-complete-max', // ChatComposer, the `/` menu's room above the composer (completeMenuMax)
     '--sim-clip-folded', // AgentSimNode, clip-path hugging the measured phone (lib/simNodeChrome)
     '--sim-clip-open',
     '--sim-color', // AgentSimNode, the node colour edge
