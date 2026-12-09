@@ -258,6 +258,7 @@ export const VIEW: Readonly<Record<string, Check>> = Object.freeze({
   [IPC.filesReadWhiteboard]: projectArg0,
   [IPC.fsReadBinary]: pathArg0,
   [IPC.fsExists]: pathArg0,
+  [IPC.fsSizes]: pathArg0,
   // Every git VIEW method: the cwd jail, then the shared root must be its own repository (C1).
   [IPC.gitStatus]: gitView(),
   [IPC.gitRepoRoot]: gitView(),

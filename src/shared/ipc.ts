@@ -597,6 +597,8 @@ export const IPC = {
   fsWrite: 'fs:write',
   fsMkdir: 'fs:mkdir',
   fsExists: 'fs:exists',
+  /** Disk usage of each entry in a folder, for the Explorer's size column (core/dir-sizes.ts). */
+  fsSizes: 'fs:sizes',
   filesQuickOpen: 'files:quick-open',
   /** Mint a one-shot HTTP download ticket (Server Edition only; every other shell answers null). */
   filesDownloadTicket: 'files:download-ticket',
@@ -637,6 +639,7 @@ export const IPC = {
   sshFsWrite: 'sshFs:write',
   sshFsMkdir: 'sshFs:mkdir',
   sshFsExists: 'sshFs:exists',
+  sshFsSizes: 'sshFs:sizes',
   sshFsQuickOpen: 'sshFs:quick-open',
   sshProjectStatus: 'ssh-project:status',
   /** main → renderer: an SSH project's identity file is passphrase-protected and the ssh-agent

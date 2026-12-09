@@ -616,7 +616,9 @@ export function buildFilesApi(
     readBinary: (filePath) => client.request(IPC.fsReadBinary, filePath) as Promise<string>,
     write: (filePath, content) => client.request(IPC.fsWrite, filePath, content) as Promise<boolean>,
     mkdir: (dirPath) => client.request(IPC.fsMkdir, dirPath) as Promise<boolean>,
-    exists: (p) => client.request(IPC.fsExists, p) as Promise<boolean>
+    exists: (p) => client.request(IPC.fsExists, p) as Promise<boolean>,
+    sizes: (dirPath, fresh) =>
+      client.request(IPC.fsSizes, dirPath, fresh) as Promise<Record<string, number> | null>
   }
 
   const git: GitApi = {

@@ -7192,6 +7192,104 @@ body,
   animation-play-state: var(--nt-anim-state);
 }
 
+/* Explorer sizes: the total under the title, the Hidden files / sort toolbar, each row's size and
+   its bar (a share of the largest entry beside it), and the footer. The bar is a background IMAGE so
+   the row's own hover / selected background-color still shows; it must out-rank `.ex-row.selected`
+   and `:hover`, which set the `background` shorthand and would otherwise reset it. */
+.ex-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ex-title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ex-subtitle {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ex-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.ex-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ex-seg button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.ex-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.ex-seg button {
+  padding: 2px 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ex-seg button.on {
+  background: var(--panel-header);
+  color: var(--text);
+}
+.ex-size {
+  margin-left: auto;
+  flex-shrink: 0;
+  padding-left: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.ex-size.big {
+  color: var(--text);
+}
+.ex-size + .ex-dl {
+  margin-left: 2px;
+}
+.ex-row.has-bar,
+.ex-row.has-bar:hover,
+.ex-row.has-bar.selected,
+.ex-row.has-bar.selected:hover {
+  background-image: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--accent) 14%, transparent) var(--ex-bar),
+    transparent var(--ex-bar)
+  );
+  background-size: 100% calc(100% - 6px);
+  background-position: 0 3px;
+  background-repeat: no-repeat;
+}
+.ex-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 /* Download strip: pinned under the tree, one row per transfer. */
 .ex-dls {
   flex-shrink: 0;

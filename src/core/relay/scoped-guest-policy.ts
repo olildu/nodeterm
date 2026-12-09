@@ -402,6 +402,7 @@ export const SCOPED: Readonly<Record<string, Check>> = Object.freeze({
 
   // Files: realpath-jailed to the project root (reads must resolve; writes may create).
   [IPC.fsList]: readArg0,
+  [IPC.fsSizes]: readArg0,
   [IPC.fsRead]: readArg0,
   [IPC.fsReadBinary]: readArg0,
   [IPC.fsExists]: writeArg0,

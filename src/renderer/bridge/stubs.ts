@@ -188,6 +188,7 @@ export function buildStubApi(): Omit<
       readBinary: U('sshFs.readBinary'),
       write: U('sshFs.write'),
       mkdir: U('sshFs.mkdir'),
+      sizes: U('sshFs.sizes'),
       exists: U('sshFs.exists'),
       quickOpen: U('sshFs.quickOpen')
     },

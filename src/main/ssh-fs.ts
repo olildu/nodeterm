@@ -71,6 +71,27 @@ export function sshSizeArgs(conn: SshConnection, cp: string, path: string): stri
 export function sshExistsArgs(conn: SshConnection, cp: string, path: string): string[] {
   return childArgs(conn, cp, `test -e ${quoteRemotePath(path)}`)
 }
+/**
+ * `du -sk` of every entry in `path`, hidden ones too. The three globs cover every name but `.` and
+ * `..`; one that matches nothing stays literal and `du` reports it on stderr, which is dropped. Exit
+ * 3 means the folder itself could not be entered, so the caller can tell "no sizes" from "empty".
+ */
+export function sshSizesArgs(conn: SshConnection, cp: string, path: string): string[] {
+  return childArgs(conn, cp, `cd ${quoteRemotePath(path)} 2>/dev/null || exit 3; du -sk -- * .[!.]* ..?* 2>/dev/null; exit 0`)
+}
+/** Parse `du -sk` lines (`<KiB>\t<name>`) into bytes per name. A line it cannot read is skipped. */
+export function parseDuSizes(stdout: string): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const line of stdout.split('\n')) {
+    const tab = line.indexOf('\t')
+    if (tab <= 0) continue
+    const kib = Number(line.slice(0, tab))
+    const name = line.slice(tab + 1)
+    if (!Number.isFinite(kib) || !name || name.includes('/')) continue
+    out[name] = kib * 1024
+  }
+  return out
+}
 /** Transfer cap for the quick-open listing (`head -c`): ~50k paths fit comfortably. */
 export const SSH_QUICK_OPEN_MAX_BYTES = 4_194_304
 
@@ -148,6 +169,15 @@ export class SshFs {
       return entries
     } catch {
       return []
+    }
+  }
+
+  async childSizes(ref: SshFsRef, path: string): Promise<Record<string, number> | null> {
+    try {
+      const { code, stdout } = await this.run(sshSizesArgs(ref.conn, ref.controlPath, path))
+      return code === 0 ? parseDuSizes(stdout) : null
+    } catch {
+      return null
     }
   }
 

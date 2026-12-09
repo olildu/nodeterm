@@ -379,6 +379,7 @@ const api: NodeTerminalApi = {
       ipcRenderer.invoke(IPC.sshFsWrite, projectId, path, content),
     mkdir: (projectId: string, p: string) => ipcRenderer.invoke(IPC.sshFsMkdir, projectId, p),
     exists: (projectId: string, p: string) => ipcRenderer.invoke(IPC.sshFsExists, projectId, p),
+    sizes: (projectId: string, p: string) => ipcRenderer.invoke(IPC.sshFsSizes, projectId, p),
     quickOpen: (projectId: string, cwd: string) =>
       ipcRenderer.invoke(IPC.sshFsQuickOpen, projectId, cwd)
   },
@@ -452,7 +453,8 @@ const api: NodeTerminalApi = {
     readBinary: (filePath: string) => ipcRenderer.invoke(IPC.fsReadBinary, filePath),
     write: (filePath: string, content: string) => ipcRenderer.invoke(IPC.fsWrite, filePath, content),
     mkdir: (dirPath: string) => ipcRenderer.invoke(IPC.fsMkdir, dirPath),
-    exists: (p: string) => ipcRenderer.invoke(IPC.fsExists, p)
+    exists: (p: string) => ipcRenderer.invoke(IPC.fsExists, p),
+    sizes: (dirPath: string, fresh?: boolean) => ipcRenderer.invoke(IPC.fsSizes, dirPath, fresh)
   },
   media: {
     allow: (absPath: string) => ipcRenderer.invoke(IPC.mediaAllow, absPath),

@@ -11,6 +11,8 @@ export function sshFs(projectId: string): FsApi {
     readBinary: (path) => api.readBinary(projectId, path),
     write: (path, content) => api.write(projectId, path, content),
     mkdir: (path) => api.mkdir(projectId, path),
-    exists: (path) => api.exists(projectId, path)
+    exists: (path) => api.exists(projectId, path),
+    // `du` on the host; a refresh needs no flag, the host keeps no memory to skip.
+    sizes: (path) => api.sizes(projectId, path)
   }
 }

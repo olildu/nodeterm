@@ -2228,6 +2228,10 @@ app.whenReady().then(async () => {
     const ref = sshFsRefFor(projectId)
     return ref ? sshFs.exists(ref, p) : Promise.resolve(false)
   })
+  ipcMain.handle(IPC.sshFsSizes, (_e, projectId: string, p: string) => {
+    const ref = sshFsRefFor(projectId)
+    return ref ? sshFs.childSizes(ref, p) : Promise.resolve(null)
+  })
   ipcMain.handle(IPC.sshFsQuickOpen, (_e, projectId: string, cwd: string) => {
     const ref = sshFsRefFor(projectId)
     return ref ? sshFs.listQuickOpenFiles(ref, cwd) : Promise.resolve([])

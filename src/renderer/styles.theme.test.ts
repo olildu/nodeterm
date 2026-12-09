@@ -138,7 +138,8 @@ describe('every CSS variable resolves', () => {
     '--sim-clip-open',
     '--sim-color', // AgentSimNode, the node colour edge
     '--sim-header-h', // AgentSimNode, the reserved header strip
-    '--sim-phone-top' // AgentSimNode, the driving chip sits just above the phone while folded
+    '--sim-phone-top', // AgentSimNode, the driving chip sits just above the phone while folded
+    '--ex-bar' // ExplorerPanel, a row's size bar width (share of the largest sibling)
   ])
 
   it('references no variable that is never defined', () => {

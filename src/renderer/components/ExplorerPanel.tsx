@@ -15,6 +15,8 @@ import { explorerOverlayClickCloses } from '../lib/explorerPin'
 import { isBrowserRuntime } from '../bridge/runtime'
 import { osRevealLabel } from '../lib/osReveal'
 import { IconClose, IconPin, IconReload } from './icons'
+import { Switch } from '../ui/Switch'
+import { arrangeEntries, barPercent, formatBytes, isHiddenEntry, type ExplorerSort } from '../lib/explorerSizes'
 
 export interface ExplorerPanelProps {
   onClose: () => void
@@ -36,6 +38,13 @@ type ContextFn = (x: number, y: number, path: string, isDir: boolean, ignored?: 
 type OpenFn = (path: string) => void
 type SelectFn = (path: string) => void
 type DownloadFn = (path: string, isDir: boolean) => void
+/** A row's size: bytes, still being measured, or not available (backend without sizes, or failed). */
+type RowSize = number | 'loading' | 'none'
+/** How the tree is shown; one object so every level reads the same settings. */
+interface TreeView {
+  showHidden: boolean
+  sortBy: ExplorerSort
+}
 
 // Surface a transient error message (matches the Canvas listener at Canvas.tsx:380).
 const toast = (message: string): void => {
@@ -67,11 +76,19 @@ function TreeEntry({
   onOpenFile,
   onSelect,
   onDownload,
-  rowDl
+  rowDl,
+  size,
+  bar,
+  view
 }: {
   entry: DirEntry
   path: string
   depth: number
+  /** This row's size, measured by its parent level. */
+  size: RowSize
+  /** Width of its size bar, percent of the largest sibling shown (0 = no bar). */
+  bar: number
+  view: TreeView
   fs: FsApi
   projectId: string
   version: number
@@ -88,6 +105,8 @@ function TreeEntry({
 }) {
   const open = useExplorer((s) => (s.expandedByProject[projectId] ?? []).includes(path))
   const [children, setChildren] = useState<DirEntry[] | null>(null)
+  // Sizes of this folder's entries: undefined while measuring, null when not available.
+  const [childSizes, setChildSizes] = useState<Record<string, number> | null | undefined>(undefined)
   const rowRef = useRef<HTMLDivElement>(null)
   const dl = rowDl[path]
 
@@ -103,6 +122,7 @@ function TreeEntry({
     if (lastVersionRef.current === version) return
     lastVersionRef.current = version
     setChildren(null)
+    setChildSizes(undefined)
   }, [version])
 
   // Lazy-load children whenever this dir is (or becomes) open with nothing loaded yet —
@@ -117,6 +137,28 @@ function TreeEntry({
       cancelled = true
     }
   }, [entry.dir, open, children, path, fs])
+
+  // Sizes of the children, asked for only once this row's own size has arrived. That order matters
+  // after a Refresh: React runs child effects before the parent's, so asking earlier would reach the
+  // core ahead of the parent's re-measure and get the old numbers. Asked after, the core answers
+  // from what the parent's walk just measured. A backend without sizes is never asked.
+  useEffect(() => {
+    if (!entry.dir || !open || childSizes !== undefined || size === 'loading') return
+    if (!fs.sizes || size === 'none') {
+      setChildSizes(null)
+      return
+    }
+    let cancelled = false
+    void fs
+      .sizes(path)
+      .catch(() => null)
+      .then((r) => {
+        if (!cancelled) setChildSizes(r)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [entry.dir, open, childSizes, path, fs, size])
 
   // Reveal: scroll the selected (target) row into view once it has mounted.
   useEffect(() => {
@@ -142,8 +184,8 @@ function TreeEntry({
     <>
       <div
         ref={rowRef}
-        className={`ex-row${entry.ignored ? ' ignored' : ''}${selected === path ? ' selected' : ''}`}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        className={`ex-row${entry.ignored ? ' ignored' : ''}${selected === path ? ' selected' : ''}${bar > 0 ? ' has-bar' : ''}`}
+        style={{ paddingLeft: 8 + depth * 14, ['--ex-bar' as string]: `${bar}%` }}
         onClick={onClick}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -155,6 +197,11 @@ function TreeEntry({
         <span className={`ex-chevron${entry.dir ? '' : ' hidden'}${open ? ' open' : ''}`}>›</span>
         <EntryIcon dir={entry.dir} />
         <span className="ex-name">{entry.name}</span>
+        {size !== 'none' && (
+          <span className={`ex-size${typeof size === 'number' && size >= 1024 ** 3 ? ' big' : ''}`}>
+            {size === 'loading' ? '…' : formatBytes(size)}
+          </span>
+        )}
         {onDownload && (
           <button
             className={`ex-dl${dl ? ` ${dl}` : ''}`}
@@ -176,12 +223,18 @@ function TreeEntry({
       </div>
       {entry.dir &&
         open &&
-        children?.map((c) => (
+        children &&
+        (() => {
+          const shown = arrangeEntries(children, { showHidden: view.showHidden, sort: view.sortBy, sizes: childSizes })
+          return shown.map((c) => (
           <TreeEntry
             key={c.name}
             entry={c}
             path={`${path}/${c.name}`}
             depth={depth + 1}
+            size={rowSize(childSizes, c.name)}
+            bar={barPercent(childSizes?.[c.name], shown, childSizes)}
+            view={view}
             fs={fs}
             projectId={projectId}
             version={version}
@@ -192,9 +245,21 @@ function TreeEntry({
             onDownload={onDownload}
             rowDl={rowDl}
           />
-        ))}
+          ))
+        })()}
     </>
   )
+}
+
+function rowSize(sizes: Record<string, number> | null | undefined, name: string): RowSize {
+  if (sizes === undefined) return 'loading'
+  if (sizes === null) return 'none'
+  return sizes[name] ?? 'none'
+}
+
+/** "14:20", the time sizes were last measured. */
+function clock(d: Date): string {
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 
 /** Project file explorer — a lazy-loaded tree of the active project's folder.
@@ -231,6 +296,15 @@ export function ExplorerPanel({
   const handleOpenFile = useCallback<OpenFn>((path) => onOpenFile(path, !!ssh), [onOpenFile, ssh])
   const [roots, setRoots] = useState<DirEntry[] | null>(null)
   const [version, setVersion] = useState(0)
+  const showHidden = useExplorer((s) => s.showHidden)
+  const sortBy = useExplorer((s) => s.sortBy)
+  const view = useMemo<TreeView>(() => ({ showHidden, sortBy }), [showHidden, sortBy])
+  // Sizes of the root's entries: undefined while measuring, null when this backend has none.
+  const [rootSizes, setRootSizes] = useState<Record<string, number> | null | undefined>(undefined)
+  const [sizedAt, setSizedAt] = useState<Date | null>(null)
+  // Set by the Refresh button only: re-measure instead of answering from the core's memory. Other
+  // re-lists (a new file, a .gitignore change) keep what was measured.
+  const freshSizesRef = useRef(false)
   const [selected, setSelected] = useState<string | null>(null)
   const [menu, setMenu] = useState<{
     x: number
@@ -265,6 +339,36 @@ export function ExplorerPanel({
     if (cwd) fs.list(cwd).then(setRoots)
     else setRoots(null)
   }, [cwd, version, fs])
+
+  useEffect(() => {
+    if (!cwd || !fs.sizes) {
+      setRootSizes(null)
+      return
+    }
+    const fresh = freshSizesRef.current
+    freshSizesRef.current = false
+    setRootSizes(undefined)
+    let cancelled = false
+    void fs
+      .sizes(cwd, fresh)
+      .catch(() => null)
+      .then((r) => {
+        if (cancelled) return
+        setRootSizes(r)
+        if (r) setSizedAt(new Date())
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [cwd, version, fs])
+
+  const shownRoots = useMemo(
+    () => (roots ? arrangeEntries(roots, { showHidden, sort: sortBy, sizes: rootSizes }) : null),
+    [roots, showHidden, sortBy, rootSizes]
+  )
+  const hiddenCount = roots && !showHidden ? roots.filter((e) => isHiddenEntry(e.name)).length : 0
+  // The folder's size: every entry in it, hidden ones and .git included, whatever the tree shows.
+  const folderTotal = rootSizes ? Object.values(rootSizes).reduce((a, b) => a + b, 0) : undefined
 
   // Reveal a file: force-open every ancestor directory under cwd, select the file, and
   // let the matching row scroll itself into view. Only paths inside cwd are revealed.
@@ -372,9 +476,25 @@ export function ExplorerPanel({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="drawer__head">
-          <h2>{project?.name || 'Explorer'}</h2>
+          <div className="ex-title">
+            <h2>{project?.name || 'Explorer'}</h2>
+            {cwd && roots && rootSizes !== null && (
+              <span className="ex-subtitle">
+                {folderTotal === undefined ? 'Measuring…' : formatBytes(folderTotal)} · {shownRoots?.length ?? 0}{' '}
+                {shownRoots?.length === 1 ? 'item' : 'items'}
+              </span>
+            )}
+          </div>
           <div className="ex-head-actions">
-            <button type="button" title="Refresh" aria-label="Refresh" onClick={() => setVersion((v) => v + 1)}>
+            <button
+              type="button"
+              title="Refresh (and re-measure sizes)"
+              aria-label="Refresh"
+              onClick={() => {
+                freshSizesRef.current = true
+                setVersion((v) => v + 1)
+              }}
+            >
               <IconReload />
             </button>
             {onTogglePin && (
@@ -402,6 +522,31 @@ export function ExplorerPanel({
         )}
 
         {cwd && (
+          <div className="ex-toolbar">
+            {/* A <label> around the shared Switch: the words toggle it too, and name it. */}
+            <label className="ex-switch">
+              <Switch checked={showHidden} onChange={(v) => useExplorer.getState().setShowHidden(v)} />
+              Hidden files
+            </label>
+            {rootSizes !== null && (
+              <div className="ex-seg" role="group" aria-label="Sort by">
+                {(['name', 'size'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    aria-pressed={sortBy === k}
+                    className={sortBy === k ? 'on' : ''}
+                    onClick={() => useExplorer.getState().setSortBy(k)}
+                  >
+                    {k === 'name' ? 'Name' : 'Size'}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {cwd && (
           <div
             className="drawer__body ex-body"
             onContextMenu={(e) => {
@@ -411,12 +556,18 @@ export function ExplorerPanel({
             }}
           >
             {roots?.length === 0 && <p className="set-note">Empty folder.</p>}
-            {roots?.map((e) => (
+            {roots && roots.length > 0 && shownRoots?.length === 0 && (
+              <p className="set-note">Only hidden files here.</p>
+            )}
+            {shownRoots?.map((e) => (
               <TreeEntry
                 key={e.name}
                 entry={e}
                 path={`${cwd}/${e.name}`}
                 depth={0}
+                size={rowSize(rootSizes, e.name)}
+                bar={barPercent(rootSizes?.[e.name], shownRoots, rootSizes)}
+                view={view}
                 fs={fs}
                 projectId={project!.id}
                 version={version}
@@ -428,6 +579,15 @@ export function ExplorerPanel({
                 rowDl={rowDl}
               />
             ))}
+          </div>
+        )}
+
+        {cwd && roots && (hiddenCount > 0 || rootSizes !== null) && (
+          <div className="ex-foot">
+            <span>{hiddenCount > 0 ? `${hiddenCount} hidden ${hiddenCount === 1 ? 'item' : 'items'} not shown` : ''}</span>
+            {rootSizes !== null && (
+              <span>{rootSizes === undefined || !sizedAt ? 'Measuring sizes…' : `Sizes from ${clock(sizedAt)}`}</span>
+            )}
           </div>
         )}
 

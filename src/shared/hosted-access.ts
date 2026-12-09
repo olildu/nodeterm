@@ -26,6 +26,7 @@ export const HOSTED_VIEW_METHODS: readonly string[] = Object.freeze([
   IPC.fsReadBinary,
   IPC.filesReadWhiteboard,
   IPC.fsExists,
+  IPC.fsSizes,
   IPC.gitStatus,
   IPC.gitRepoRoot,
   IPC.gitDiff,

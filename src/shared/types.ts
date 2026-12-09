@@ -1728,6 +1728,12 @@ export interface FsApi {
   mkdir(dirPath: string): Promise<boolean>
   /** True when the path exists (file or directory). */
   exists(path: string): Promise<boolean>
+  /**
+   * Bytes used on disk by each entry directly inside `dirPath`, keyed by entry name (hidden
+   * entries included). `fresh` re-measures instead of answering from the core's memory. Resolves
+   * null when the folder cannot be measured. Optional: a backend without it shows no sizes.
+   */
+  sizes?(dirPath: string, fresh?: boolean): Promise<Record<string, number> | null>
 }
 
 export interface FilesApi {
@@ -2935,6 +2941,8 @@ export interface SshFsApi {
   write(projectId: string, path: string, content: string): Promise<boolean>
   mkdir(projectId: string, path: string): Promise<boolean>
   exists(projectId: string, path: string): Promise<boolean>
+  /** `du` of each entry in `path` on the host, keyed by name (null when it could not be measured). */
+  sizes(projectId: string, path: string): Promise<Record<string, number> | null>
   /** ⌘K Quick Open index of the project's remoteCwd: root-relative `/`-paths ([] on failure). */
   quickOpen(projectId: string, cwd: string): Promise<string[]>
 }

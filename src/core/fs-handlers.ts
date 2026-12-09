@@ -2,6 +2,7 @@ import { homedir } from 'os'
 import path from 'path'
 import type { CorePlatform } from './platform'
 import * as fsOps from './fs-ops'
+import { dirChildSizes } from './dir-sizes'
 import { saveUpload } from './uploads'
 import { saveCanvasImage } from './canvas-images'
 import { readWhiteboard, saveWhiteboard, type WhiteboardLocation } from './whiteboards'
@@ -74,6 +75,9 @@ export function registerFsHandlers(
   )
   platform.handle(IPC.fsMkdir, (dirPath: string) => fsOps.makeDir(home(dirPath)))
   platform.handle(IPC.fsExists, (p: string) => fsOps.pathExists(home(p)))
+  platform.handle(IPC.fsSizes, (dirPath: string, fresh?: boolean) =>
+    dirChildSizes(home(dirPath), { fresh: fresh === true })
+  )
   platform.handle(IPC.filesQuickOpen, (cwd: string) => fsOps.listQuickOpenFiles(cwd))
   // Bytes with no path on this machine (a clipboard paste, or a browser client's file) land in
   // the managed uploads dir so the terminal has something to name. See core/uploads.ts.
