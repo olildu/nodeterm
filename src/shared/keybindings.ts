@@ -186,7 +186,8 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
     defaultBindings: both() },
   { id: 'canvas.tidy', title: 'Tidy canvas', group: 'Canvas', scope: 'canvas',
     // arrangeAllNodes self-guards (kanban open, <2 top-level nodes), same as the ⌘K/menu entries.
-    defaultBindings: both('Cmd+Shift+A') },
+    // allowInTerminal (fork): the canvas is usually tidied from inside the terminal being worked in.
+    defaultBindings: both('Cmd+Shift+A'), allowInTerminal: true },
   { id: 'canvas.tidyLineage', title: 'Arrange by lineage', group: 'Canvas', scope: 'canvas',
     // Ships unbound: it is the second tidy, and Cmd+Shift+A is already the first. Self-guards
     // exactly like arrangeAllNodes (kanban open, <2 top-level nodes, no usable rope).
@@ -200,7 +201,8 @@ export const COMMAND_DEFINITIONS: readonly CommandDefinition[] = [
 
   // Nodes
   { id: 'node.newTerminal', title: 'New terminal node', group: 'Nodes', scope: 'canvas',
-    defaultBindings: both('Cmd+T') },
+    // allowInTerminal (fork): ⌘T from a focused terminal opens a new one, like any terminal app.
+    defaultBindings: both('Cmd+T'), allowInTerminal: true },
   { id: 'node.newAgent', title: 'New agent node', group: 'Nodes', scope: 'canvas',
     // Non-mac note: Ctrl+Shift+C is a common terminal-copy convention; kept for parity
     // with current behavior, revisit with telemetry.

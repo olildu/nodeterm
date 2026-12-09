@@ -110,7 +110,7 @@ describe('registry invariants', () => {
       { id: 'canvas.fitAll', title: 'Fit all nodes in view', group: 'Canvas', scope: 'canvas',
         darwin: [], other: [] },
       { id: 'canvas.tidy', title: 'Tidy canvas', group: 'Canvas', scope: 'canvas',
-        darwin: ['Cmd+Shift+A'], other: ['Cmd+Shift+A'] },
+        darwin: ['Cmd+Shift+A'], other: ['Cmd+Shift+A'], allowInTerminal: true },
       { id: 'canvas.tidyLineage', title: 'Arrange by lineage', group: 'Canvas', scope: 'canvas',
         darwin: [], other: [] },
       { id: 'canvas.groupSelection', title: 'Group selection', group: 'Canvas', scope: 'canvas',
@@ -118,7 +118,7 @@ describe('registry invariants', () => {
       { id: 'canvas.toggleLock', title: 'Toggle canvas lock', group: 'Canvas', scope: 'canvas',
         darwin: [], other: [] },
       { id: 'node.newTerminal', title: 'New terminal node', group: 'Nodes', scope: 'canvas',
-        darwin: ['Cmd+T'], other: ['Cmd+T'] },
+        darwin: ['Cmd+T'], other: ['Cmd+T'], allowInTerminal: true },
       { id: 'node.newAgent', title: 'New agent node', group: 'Nodes', scope: 'canvas',
         darwin: ['Cmd+Shift+C'], other: ['Cmd+Shift+C'] },
       // The per-agent + per-node-kind creates: pool only, no default chord on either platform.
@@ -585,8 +585,15 @@ describe('resolveCommandForKeyEvent', () => {
   })
   it('terminal focus blocks canvas commands but passes allowInTerminal + terminal scope', () => {
     expect(resolveCommandForKeyEvent(
-      ev({ metaKey: true, key: 't' }), ctx({ terminal: true }), {}, true
+      ev({ metaKey: true, key: 'z' }), ctx({ terminal: true }), {}, true
     )).toBeNull()
+    // Fork: new terminal and tidy are allowInTerminal, so they reach the canvas from a terminal.
+    expect(resolveCommandForKeyEvent(
+      ev({ metaKey: true, key: 't' }), ctx({ terminal: true }), {}, true
+    )).toBe('node.newTerminal')
+    expect(resolveCommandForKeyEvent(
+      ev({ metaKey: true, shiftKey: true, key: 'a' }), ctx({ terminal: true }), {}, true
+    )).toBe('canvas.tidy')
     expect(resolveCommandForKeyEvent(
       ev({ metaKey: true, key: 'k' }), ctx({ terminal: true }), {}, true
     )).toBe('app.commandPalette')
