@@ -24,6 +24,7 @@ import { SessionRow } from './SessionRow'
 import { SubagentRows } from './SubagentRows'
 import { ProjectGlyph } from './ProjectGlyph'
 import { ClosedHistorySection } from './ClosedHistorySection'
+import { closedGroupCollapseKey, groupClosedHistory } from '../lib/closedHistory'
 import { IconBellFilled, IconCircleCheck, IconClose, IconPin } from './icons'
 import { useProjects } from '../state/projects'
 import { useSettings } from '../state/settings'
@@ -231,7 +232,12 @@ export function SessionsSidebar(props: SessionsSidebarProps): JSX.Element | null
     const current = useSettings.getState().settings.sidebarCollapsedItems
     const pruned = pruneCollapsedItems(
       current,
-      new Set([...liveCollapseKeys(groups), HISTORY_COLLAPSE_KEY]),
+      new Set([
+        ...liveCollapseKeys(groups),
+        HISTORY_COLLAPSE_KEY,
+        // Closed-history groups: one per project that still has something to reopen.
+        ...groupClosedHistory(allProjects).map((g) => closedGroupCollapseKey(g.projectId))
+      ]),
       key
     )
     useSettings.getState().update({
@@ -239,6 +245,7 @@ export function SessionsSidebar(props: SessionsSidebarProps): JSX.Element | null
     })
   }
   const historyCollapsed = collapsedItems[HISTORY_COLLAPSE_KEY] ?? false
+  const closedGrouping = useSettings((s) => s.settings.sidebarClosedGrouping) ?? 'project'
 
   // Drop-target wiring shared by the project header (ungroup) and group sub-headers (add).
   // Only reacts while dragging a session that belongs to the same project.
@@ -793,6 +800,11 @@ export function SessionsSidebar(props: SessionsSidebarProps): JSX.Element | null
         onReopenSession={props.onReopenClosedSession}
         onDiscardSession={props.onDiscardClosedSession}
         onOpenTranscript={props.onOpenClosedTranscript}
+        mode={closedGrouping}
+        onModeChange={(m) => updateSettings({ sidebarClosedGrouping: m })}
+        query={filter}
+        isGroupCollapsed={(id) => collapsedItems[closedGroupCollapseKey(id)] ?? false}
+        onToggleGroup={(id, c) => toggleCollapse(closedGroupCollapseKey(id), c)}
       />
     </aside>
   )
