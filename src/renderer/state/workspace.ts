@@ -2171,10 +2171,77 @@ function permutations<T>(items: T[]): T[][] {
  * - `prefer`: nodes the user moved by hand since the last layout: their displacement counts
  *   double when choosing the assignment, so dragging a node onto another's slot wins that slot.
  *
- * Returns the SAME array when nothing moves, or when the canvas has more units than the cross
- * holds (the caller falls back). Pure.
+ * Device nodes (`layoutDevices`, at most `DEVICE_STRIP_MAX`) go in a strip right of the cross,
+ * top-aligned with its row, in opening order, each at its own size; they never count as units.
+ * Above `CROSS_MAX_UNITS` the units are left alone and only the strip is placed (`deviceStripBeside`).
+ *
+ * Returns the SAME array when nothing moves. Pure.
  */
 export function crossLayout(
+  nodes: CanvasNode[],
+  opts?: { gap?: number; free?: ReadonlySet<string>; prefer?: ReadonlySet<string> }
+): CanvasNode[] {
+  return deviceStripBeside(crossUnitsLayout(nodes, opts), opts?.gap ?? 40)
+}
+
+/**
+ * The device strip right of the terminal units. Beside a cross it is top-aligned with the row:
+ * every cross shape keeps at least half its units in the row (1–3: all; 4: three; 5: three), so
+ * the median top is the row's. Above `CROSS_MAX_UNITS` there is no cross, and the strip sits
+ * right of all the units, top-aligned with the highest. With no unit there is nothing to sit
+ * beside, so devices stay where they are. SAME array when nothing moves.
+ */
+function deviceStripBeside(nodes: CanvasNode[], gap: number): CanvasNode[] {
+  const units = crossUnits(nodes)
+  if (units.length === 0) return nodes
+  const tops = units.map((u) => u.position.y).sort((a, b) => a - b)
+  const top = units.length <= CROSS_MAX_UNITS ? tops[Math.floor(tops.length / 2)] : tops[0]
+  const right = Math.max(...units.map((u) => u.position.x + nodeW(u)))
+  return packDeviceStrip(nodes, layoutDevices(nodes).slice(0, DEVICE_STRIP_MAX), right + gap, top, gap)
+}
+
+/** Device-screen nodes the strip holds at most; a 4th stays where it opened. */
+export const DEVICE_STRIP_MAX = 3
+
+/**
+ * The phone/tablet-shaped nodes the cross puts in a strip on its right, in opening order:
+ * top-level `agentsim` (iOS Simulator / Android emulator) and `simulator` (iOS Simulator screen)
+ * nodes. They are tall, so they would wreck the cross's rows; they never count as cross units.
+ */
+export function layoutDevices(nodes: CanvasNode[]): CanvasNode[] {
+  const index = new Map(nodes.map((nd, i) => [nd.id, i]))
+  return nodes
+    .filter((nd) => !nd.parentId && (nd.type === 'agentsim' || nd.type === 'simulator') && !nd.data?.premaxRect)
+    .map((nd) => ({ nd, t: openedAtOf(nd.id) ?? Number.POSITIVE_INFINITY }))
+    .sort((a, b) => a.t - b.t || index.get(a.nd.id)! - index.get(b.nd.id)!)
+    .map(({ nd }) => nd)
+}
+
+/** `devices` side by side from `x0`, top edge at `top`, each at its own width. SAME array when
+ *  nothing moves. */
+function packDeviceStrip(
+  nodes: CanvasNode[],
+  devices: CanvasNode[],
+  x0: number,
+  top: number,
+  gap: number
+): CanvasNode[] {
+  if (devices.length === 0) return nodes
+  const pos = new Map<string, { x: number; y: number }>()
+  let x = x0
+  for (const d of devices) {
+    pos.set(d.id, { x, y: top })
+    x += nodeW(d) + gap
+  }
+  const out = nodes.map((nd) => {
+    const p = pos.get(nd.id)
+    return p && (p.x !== nd.position.x || p.y !== nd.position.y) ? { ...nd, position: p } : nd
+  })
+  return out.every((nd, i) => nd === nodes[i]) ? nodes : out
+}
+
+/** The cross itself, terminal units only (see `crossLayout`). */
+function crossUnitsLayout(
   nodes: CanvasNode[],
   opts?: { gap?: number; free?: ReadonlySet<string>; prefer?: ReadonlySet<string> }
 ): CanvasNode[] {
@@ -2257,7 +2324,7 @@ export function tidyCanvasCross(
 ): CanvasNode[] {
   return crossUnits(nodes).length <= CROSS_MAX_UNITS
     ? crossLayout(nodes, opts)
-    : tidyCanvas(nodes, edges, { gap: opts?.gap })
+    : deviceStripBeside(tidyCanvas(nodes, edges, { gap: opts?.gap }), opts?.gap ?? 40)
 }
 
 /**

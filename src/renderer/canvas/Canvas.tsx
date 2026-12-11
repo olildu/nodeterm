@@ -926,6 +926,7 @@ import {
   tidyCanvasCross,
   crossLayout,
   crossUnits,
+  layoutDevices,
   arrangeNodes,
   fitAncestorChain,
   groupArrangeRefusal,
@@ -9791,7 +9792,13 @@ export function Canvas() {
   // `crossLayout` returns the same array and nothing moves.
   const crossOn = resolveTidyLayout(settings.tidyLayout) === 'cross'
   const crossSig = useMemo(
-    () => (crossOn ? crossUnits(nodes as CanvasNode[]).map((n) => n.id).join(',') : ''),
+    // Device nodes are in the key too: opening or closing an emulator re-packs the strip.
+    () =>
+      crossOn
+        ? [...crossUnits(nodes as CanvasNode[]), ...layoutDevices(nodes as CanvasNode[])]
+            .map((n) => n.id)
+            .join(',')
+        : '',
     [crossOn, nodes]
   )
   const crossPrevRef = useRef<{ pid: string | null; sig: string } | null>(null)

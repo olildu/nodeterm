@@ -12,6 +12,8 @@ import {
   crossUnits,
   tidyCanvasCross,
   CROSS_MAX_UNITS,
+  DEVICE_STRIP_MAX,
+  layoutDevices,
   GROUP_PAD,
   GROUP_HEADER,
   type CanvasNode
@@ -1009,5 +1011,69 @@ describe('tidyCanvasCross', () => {
     const sub = { ...n('sub-x', 0, 0), type: 'subagent' } as CanvasNode
     const nodes = [sub, n(A, 0, 0), n(B, 0, 0), n(C, 0, 0), n(D, 0, 0), n(E, 0, 0)]
     expect(tidyCanvasCross(nodes)).toEqual(crossLayout(nodes))
+  })
+})
+
+// ── Device strip beside the cross ───────────────────────────────────────────────────────────────
+describe('cross device strip', () => {
+  const did = (i: number) => `sim-${(1.8e12 + i * 1000).toString(36)}-abcd1234`
+  const dev = (id: string, x: number, y: number, type = 'agentsim'): CanvasNode =>
+    ({ ...n(id, x, y, 40, 90), type }) as CanvasNode
+  const D1 = did(11), D2 = did(12), D3 = did(13), D4 = did(14)
+
+  it('holds three, and counts agentsim and simulator nodes as devices, never as units', () => {
+    expect(DEVICE_STRIP_MAX).toBe(3)
+    const nodes = [n(A, 0, 0), dev(D2, 0, 0, 'simulator'), dev(D1, 0, 0)]
+    expect(layoutDevices(nodes).map((d) => d.id)).toEqual([D1, D2])
+    expect(crossUnits(nodes).map((u) => u.id)).toEqual([A])
+  })
+
+  it('packs devices right of the cross, top-aligned with its row, in opening order', () => {
+    const nodes = [n(A, 0, 0), n(B, 0, 0), n(C, 0, 0), n(D, 0, 0), n(E, 0, 0), dev(D2, 999, 999), dev(D1, -5, 7)]
+    const out = crossLayout(nodes, { gap: 10 })
+    const rowTop = posOf(out, A).y
+    const right = Math.max(...[A, B, C, D, E].map((id) => posOf(out, id).x + 100))
+    expect(posOf(out, D1)).toEqual({ x: right + 10, y: rowTop })
+    expect(posOf(out, D2)).toEqual({ x: right + 10 + 40 + 10, y: rowTop })
+  })
+
+  it('works beside a single terminal', () => {
+    const out = crossLayout([n(A, 30, 40), dev(D1, 0, 0)], { gap: 10 })
+    expect(posOf(out, A)).toEqual({ x: 30, y: 40 })
+    expect(posOf(out, D1)).toEqual({ x: 140, y: 40 })
+  })
+
+  it('re-packs when a device closes', () => {
+    const placed = crossLayout([n(A, 0, 0), n(B, 0, 0), dev(D1, 0, 0), dev(D2, 0, 0), dev(D3, 0, 0)], { gap: 10 })
+    const x1 = posOf(placed, D1).x
+    const out = crossLayout(placed.filter((nd) => nd.id !== D1), { gap: 10 })
+    expect(posOf(out, D2).x).toBe(x1)
+    expect(posOf(out, D3).x).toBe(x1 + 50)
+  })
+
+  it('leaves a 4th device where it opened', () => {
+    const out = crossLayout([n(A, 0, 0), dev(D1, 0, 0), dev(D2, 0, 0), dev(D3, 0, 0), dev(D4, 777, 888)], { gap: 10 })
+    expect(posOf(out, D4)).toEqual({ x: 777, y: 888 })
+  })
+
+  it('same array when the strip is already in place', () => {
+    const placed = crossLayout([n(A, 0, 0), n(B, 0, 0), dev(D1, 0, 0)], { gap: 10 })
+    expect(crossLayout(placed, { gap: 10 })).toBe(placed)
+  })
+
+  it('above five units: strip right of all units, top-aligned with the highest; units stay put', () => {
+    const units = [A, B, C, D, E, F].map((id, i) => n(id, i * 300, i === 2 ? -80 : 0))
+    const out = crossLayout([...units, dev(D1, 5, 5), dev(D2, 0, 0)], { gap: 10 })
+    for (const u of units) expect(posOf(out, u.id)).toEqual(u.position)
+    expect(posOf(out, D1)).toEqual({ x: 1500 + 100 + 10, y: -80 })
+    expect(posOf(out, D2)).toEqual({ x: 1610 + 40 + 10, y: -80 })
+  })
+
+  it('Tidy above five units places the strip after the stock tidy', () => {
+    const nodes = [A, B, C, D, E, F].map((id, i) => n(id, i * 37, i * 11)).concat(dev(D1, 5, 5))
+    const out = tidyCanvasCross(nodes, [], { gap: 10 })
+    const us = crossUnits(out)
+    const right = Math.max(...us.map((u) => u.position.x + 100))
+    expect(posOf(out, D1)).toEqual({ x: right + 10, y: Math.min(...us.map((u) => u.position.y)) })
   })
 })
