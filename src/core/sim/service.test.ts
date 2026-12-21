@@ -658,15 +658,18 @@ describe('parseAndroidList', () => {
   it('keeps only valid android entries and a well-formed adb serial', async () => {
     const { parseAndroidList } = await import('./service')
     const out = parseAndroidList(
-      JSON.stringify([
+      JSON.stringify({ droidsim: { ok: false, hint: 'install it' }, devices: [
+        { udid: 'droidsim:calc', name: 'Calculator', runtime: 'droidsim', state: 'Booted' },
         { udid: 'android:Pixel_6', name: 'Pixel 6', runtime: 'Android 14', state: 'Booted', serial: 'emulator-5556', deviceType: 'pixel_6' },
         { udid: 'android:Old', name: 'Old', state: 'Shutdown', serial: 'emulator-5554; rm -rf /' },
         { udid: UDID, name: 'not android' },
         { udid: 'android:../x', name: 'bad' },
         'junk'
-      ])
+      ] })
     )
+    expect(out.droidsim).toEqual({ ok: false, hint: 'install it' })
     expect(out.devices).toEqual([
+      { udid: 'droidsim:calc', name: 'Calculator', runtime: 'droidsim', booted: true, platform: 'android' },
       { udid: 'android:Pixel_6', name: 'Pixel 6', runtime: 'Android 14', booted: true, platform: 'android', deviceType: 'pixel_6', serial: 'emulator-5556' },
       { udid: 'android:Old', name: 'Old', runtime: 'Android', booted: false, platform: 'android' }
     ])

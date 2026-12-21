@@ -358,6 +358,7 @@ export function buildStubApi(): Omit<
       detach: () => undefined,
       setView: () => undefined,
       boot: () => Promise.resolve({ ok: false, error: 'The simulator node runs in the desktop app on macOS.' }),
+      runApk: () => Promise.resolve({ ok: false as const, error: 'The simulator node runs in the desktop app on macOS.' }),
       command: () => Promise.resolve({ ok: false as const, code: 'unsupported', error: 'Not available here.' }),
       screenshot: () => Promise.resolve({ ok: false as const, code: 'unsupported', error: 'Not available here.' }),
       input: () => undefined,

@@ -79,7 +79,7 @@ const isPng = (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47
 const describeFlat = async (c) => { const r = await c.send('describe', { flat: true }); assert(r.ok, `describe: ${r.error}`); return r }
 const findLabel = (els, re) => els.find((e) => re.test(e.label ?? '') && e.center && !e.offscreen)
 
-const list = helperJson(['list'])
+const list = helperJson(['list']).devices
 const running = list.filter((d) => d.state === 'Booted')
 const ID = arg('--avd', null) ? `android:${arg('--avd')}` : running[0]?.udid
 console.log(`android-helper smoke — bin=${BIN}\n  device=${ID}\n  out=${OUT}\n`)
@@ -245,14 +245,14 @@ await test('stdin EOF exits cleanly and leaves the user\'s emulator running', as
   const ex = await Promise.race([c.exit, sleep(5000).then(() => null)])
   assert(ex && ex.code === 0, `exit ${ex && ex.code}`)
   await sleep(1000)
-  assert(helperJson(['list']).find((d) => d.udid === ID).state === 'Booted', 'emulator was stopped!')
+  assert(helperJson(['list']).devices.find((d) => d.udid === ID).state === 'Booted', 'emulator was stopped!')
   return 'exit 0; emulator still Booted'
 })
 
 if (BOOT) {
   await test(`boot ${BOOT} headless, then quit stops it`, async () => {
     const id = `android:${BOOT}`
-    assert(helperJson(['list']).find((d) => d.udid === id)?.state === 'Shutdown', `${BOOT} must be shut down first`)
+    assert(helperJson(['list']).devices.find((d) => d.udid === id)?.state === 'Shutdown', `${BOOT} must be shut down first`)
     const b = new Client(id)
     await b.waitEvent('device-state', 15000, (e) => e.state === 'Shutdown')
     const t0 = Date.now()
@@ -264,7 +264,7 @@ if (BOOT) {
     fs.writeFileSync(path.join(OUT, `boot-${BOOT}.png`), b.images.get(s.imageId).data)
     await b.send('quit'); const ex = await b.exit
     let gone = false
-    for (let i = 0; i < 20 && !gone; i++) { await sleep(500); gone = helperJson(['list']).find((d) => d.udid === id)?.state === 'Shutdown' }
+    for (let i = 0; i < 20 && !gone; i++) { await sleep(500); gone = helperJson(['list']).devices.find((d) => d.udid === id)?.state === 'Shutdown' }
     assert(gone, 'emulator still running after quit')
     return `ready after ${(bootMs / 1000).toFixed(1)}s (${ready.device.pixelWidth}x${ready.device.pixelHeight}); quit exit ${ex.code}; emulator stopped`
   })

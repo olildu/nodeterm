@@ -8,7 +8,7 @@ import { createRemoteCodexContext, type RemoteCodexContextTarget } from '../core
 import { subagentReplay } from '../core/subagent-replay'
 import { registerAgentStatusSnapshotIpc } from '../core/agent-status-snapshot'
 import { grokHomeDir, grokSessionDir, grokSessionsDir } from '../core/agents/grok-paths'
-import { join, resolve, posix } from 'path'
+import { basename, join, resolve, posix } from 'path'
 import { startSessionNameSweep, displayNodeTitle } from '../core/session-name-sweep'
 import { startTriggerService } from '../core/trigger-service'
 import { readAgentSessionName, type AgentSessionNameDeps } from '../core/agent-session-name'
@@ -389,6 +389,7 @@ import { nativeImageWallpaperOps } from './wallpaper-native-image'
 import { registerRunConfigIpc, stopAllRunWatches } from '../core/run-service'
 import { disposeSim, registerSimIpc } from '../core/sim/service'
 import { createOpenSimulatorPrep, createSimControl } from '../core/sim/control'
+import { droidsimIdForApk } from '../core/sim/droidsim-id'
 import { FLOW_YAML_MAX_BYTES } from '../core/sim/flow-yaml'
 import { createSimLinkLedger } from '../core/sim/links'
 import { canContextLink } from '../shared/agents/config'
@@ -1775,6 +1776,15 @@ app.whenReady().then(async () => {
   // The simulator node's host side (macOS only; the Server Edition deliberately does not register it).
   const simService = registerSimIpc()
   dropSimSender = (id) => simService.dropSender(id)
+  // The path comes from the file dialog here, never from the renderer: starting an APK runs its code.
+  ipcMain.handle(IPC.simRunApk, async () => {
+    const picked = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Android app', extensions: ['apk'] }] })
+    const apk = picked.canceled ? undefined : picked.filePaths[0]
+    if (!apk) return { ok: false }
+    const udid = droidsimIdForApk(apk)
+    const res = await simService.boot(udid, { apk })
+    return res.ok ? { ok: true, udid, name: basename(apk) } : { ok: false, error: res.error ?? 'droidsim could not start the app.' }
+  })
   registerSimulatorIpc()
   // A node of an SSH project would show THIS machine's devices inside another machine's project.
   setSimulatorNodeRefusal((nodeId) => (workspaceStore.sshProjectIdForNode(nodeId) !== undefined ? `${SIMULATOR_SSH_HINT}.` : null))

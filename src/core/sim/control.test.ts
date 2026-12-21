@@ -456,11 +456,50 @@ describe('open-simulator prep', () => {
         service: { availability: () => ({ ok: true }), devices: async () => ({ devices: [{ udid: 'android:Pixel_6', name: 'Pixel_6', runtime: 'Android 30', booted }] }), boot } as never
       })
     expect(await prep(false)({ args: { udid: 'android:Pixel_6' }, verified: true })).toMatchObject({ args: { udid: 'android:Pixel_6' } })
-    expect(boot).toHaveBeenCalledWith('android:Pixel_6')
+    expect(boot).toHaveBeenCalledWith('android:Pixel_6', {})
     boot.mockClear()
     await prep(true)({ args: { udid: 'android:Pixel_6' }, verified: true })
     await mk([{ udid: A, name: 'iPhone', runtime: 'iOS 26.5', booted: false }])({ args: { udid: A }, verified: true })
     expect(boot).not.toHaveBeenCalled()
+  })
+
+  describe('droidsim', () => {
+    const run = (args: Record<string, string>, o: { ok?: boolean; boot?: { ok: boolean; error?: string }; devices?: unknown[] } = {}) => {
+      const boot = vi.fn(async () => o.boot ?? { ok: true })
+      const prep = createOpenSimulatorPrep({
+        service: {
+          availability: () => ({ ok: true }),
+          devices: async () => ({ devices: o.devices ?? [], droidsim: { ok: o.ok ?? true, hint: 'brew install it' } }),
+          boot
+        } as never
+      })
+      return prep({ args, verified: true }).then((out) => ({ out, boot }))
+    }
+    it('starts the APK in the named instance and never forwards the path to the renderer', async () => {
+      const { out, boot } = await run({ udid: 'droidsim:calc', apk: '/tmp/calc.apk', profile: 'tablet' })
+      expect(boot).toHaveBeenCalledWith('droidsim:calc', { apk: '/tmp/calc.apk', profile: 'tablet' })
+      expect(out).toEqual({ args: { udid: 'droidsim:calc' } })
+    })
+    it('names the instance after the file, stable per folder, when no --udid is given', async () => {
+      const id = async (apk: string): Promise<string> => ((await run({ apk })).out as { args: { udid: string } }).args.udid
+      expect(await id('/a/app-release.apk')).toMatch(/^droidsim:app-release-[0-9a-f]{6}$/)
+      expect(await id('/a/app-release.apk')).toBe(await id('/a/app-release.apk'))
+      expect(await id('/a/app-release.apk')).not.toBe(await id('/b/app-release.apk'))
+      expect(await id('/a/-- weird näme.apk')).toMatch(/^droidsim:[A-Za-z0-9][A-Za-z0-9._-]+$/)
+    })
+    it('says how to install droidsim, reports a failed start, and refuses bad flags', async () => {
+      expect((await run({ udid: 'droidsim:calc' }, { ok: false })).out).toMatchObject({ ok: false, error: expect.stringContaining('brew install it') })
+      expect((await run({ apk: '/a/x.apk' }, { boot: { ok: false, error: 'no' } })).out).toMatchObject({ ok: false, error: 'sim-boot-failed: no' })
+      for (const args of [{ apk: 'x.apk' }, { apk: '/a/x.zip' }, { apk: '/a/x.apk', udid: 'android:P' }, { profile: 'tablet' }, { udid: 'droidsim:c', profile: '--fresh' }] as Record<string, string>[]) {
+        const { out, boot } = await run(args)
+        expect(out).toMatchObject({ ok: false })
+        expect(boot).not.toHaveBeenCalled()
+      }
+    })
+    it('is never bound just because it is the one thing running', async () => {
+      const { out } = await run({}, { devices: [{ udid: 'droidsim:calc', name: 'c', runtime: 'r', booted: true }] })
+      expect(out).toEqual({ args: {} })
+    })
   })
 
   it('still opens the node when the Android boot request fails', async () => {

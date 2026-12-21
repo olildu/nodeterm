@@ -620,6 +620,7 @@ const api: NodeTerminalApi = {
     detach: (udid, viewerId) => ipcRenderer.send(IPC.simDetach, udid, viewerId),
     setView: (udid, viewerId, view) => ipcRenderer.send(IPC.simView, udid, viewerId, view),
     boot: (udid) => ipcRenderer.invoke(IPC.simBoot, udid),
+    runApk: () => ipcRenderer.invoke(IPC.simRunApk),
     command: (udid, cmd) => ipcRenderer.invoke(IPC.simCommand, udid, cmd),
     screenshot: (udid) => ipcRenderer.invoke(IPC.simScreenshot, udid),
     input: (udid, cmd) => ipcRenderer.send(IPC.simInput, udid, cmd),

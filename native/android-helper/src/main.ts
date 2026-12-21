@@ -4,8 +4,9 @@
  * service, the `sim` verb and the Simulator node treat an AVD exactly like an iOS device.
  *
  *   android-helper --version
- *   android-helper list                     → JSON array {udid, name, runtime, state, deviceType}
+ *   android-helper list                     → JSON {devices: [{udid, name, runtime, state, deviceType}], droidsim: {ok, hint?}}
  *   android-helper attach android:<avd>     → the protocol on stdin/stdout
+ *   android-helper attach droidsim:<name>   → the same, for a droidsim instance (droidsim.ts)
  *
  * Runs under Electron's Node (`ELECTRON_RUN_AS_NODE=1`) or plain Node. Screen and input go through
  * the emulator's gRPC endpoint (`streamScreenshot`, `sendTouch`, `sendKey`); the accessibility tree
@@ -18,7 +19,6 @@
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
-import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import readline from 'node:readline'
@@ -58,58 +58,10 @@ import {
 } from './sdk'
 import { hitTest, parseDump, stripChildren } from './uiautomator'
 import { encodeWait } from './pacing'
+import { CmdError, MSG_FRAME, MSG_IMAGE, clamp, event, log, releaseLock, sendJson, sharp, sleep, takeLock, writeMsg } from './wire'
+import { attachDroidsim, droidsimAvailability, isDroidsimId, listDroidsim } from './droidsim'
 
 const VERSION = 'android-helper 0.1'
-
-// ─── output framing ──────────────────────────────────────────────────────────────────────────
-
-const MSG_FRAME = 1
-const MSG_JSON = 2
-const MSG_IMAGE = 3
-
-function writeMsg(type: number, payload: Buffer): boolean {
-  const head = Buffer.alloc(5)
-  head.writeUInt32BE(payload.length + 1, 0)
-  head[4] = type
-  return process.stdout.write(Buffer.concat([head, payload]))
-}
-
-function sendJson(obj: Record<string, unknown>): void {
-  writeMsg(MSG_JSON, Buffer.from(JSON.stringify(obj), 'utf8'))
-}
-
-const event = (name: string, body: Record<string, unknown> = {}): void => sendJson({ event: name, ...body })
-const log = (...a: unknown[]): void => {
-  process.stderr.write(`[android-helper] ${a.map(String).join(' ')}\n`)
-}
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
-
-class CmdError extends Error {
-  constructor(
-    readonly code: string,
-    message: string
-  ) {
-    super(message)
-  }
-}
-
-// ─── sharp (nodeterm's own copy) ─────────────────────────────────────────────────────────────
-
-type SharpFn = (input: Buffer, opts?: Record<string, unknown>) => {
-  jpeg(o: Record<string, unknown>): { toBuffer(): Promise<Buffer> }
-  png(o?: Record<string, unknown>): { toBuffer(): Promise<Buffer> }
-}
-
-let sharpFn: SharpFn | null = null
-function sharp(): SharpFn {
-  if (sharpFn) return sharpFn
-  // Packaged: the main process tells us where the app's node_modules are (inside app.asar, with
-  // sharp unpacked). Dev: plain resolution from resources/bin finds the repo's node_modules.
-  const from = process.env.NODETERM_REQUIRE_FROM
-  const req = createRequire(from && fs.existsSync(path.dirname(from)) ? from : __filename)
-  sharpFn = req('sharp') as SharpFn
-  return sharpFn
-}
 
 // ─── process helpers ─────────────────────────────────────────────────────────────────────────
 
@@ -125,11 +77,17 @@ function run(bin: string, args: string[], timeoutMs = 15_000): Promise<string> {
 // ─── modes ───────────────────────────────────────────────────────────────────────────────────
 
 async function listMode(): Promise<number> {
+  const [avds, droidsim] = await Promise.all([listAvds(), listDroidsim()])
+  const found = droidsimAvailability()
+  process.stdout.write(
+    JSON.stringify({ devices: [...avds, ...(found.ok ? droidsim : [])], droidsim: found.ok ? { ok: true } : found }) + '\n'
+  )
+  return 0
+}
+
+async function listAvds(): Promise<Record<string, unknown>[]> {
   const sdk = findSdk()
-  if (!sdk) {
-    process.stdout.write('[]\n')
-    return 0
-  }
+  if (!sdk) return []
   let names: string[] = []
   try {
     names = parseAvdList(await run(sdk.emulator, ['-list-avds'], 10_000))
@@ -137,7 +95,7 @@ async function listMode(): Promise<number> {
     log('emulator -list-avds failed:', (e as Error).message)
   }
   const running = runningEmulators()
-  const out = names.map((avd) => {
+  return names.map((avd) => {
     const info = readAvd(avd)
     const live = running.find((r) => r.avd === avd)
     const booted = !!live
@@ -151,8 +109,6 @@ async function listMode(): Promise<number> {
       ...(live ? { serial: `emulator-${live.consolePort}` } : {})
     }
   })
-  process.stdout.write(JSON.stringify(out) + '\n')
-  return 0
 }
 
 // ─── attach ──────────────────────────────────────────────────────────────────────────────────
@@ -170,9 +126,6 @@ interface StreamWant {
   scale: number
   quality: number
 }
-
-const clamp = (v: unknown, lo: number, hi: number, d: number): number =>
-  typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d
 
 class Controller {
   private emu: RunningEmulator | null = null
@@ -963,37 +916,6 @@ class Controller {
   }
 }
 
-// ─── lock: one controller per AVD ────────────────────────────────────────────────────────────
-
-let lockPath = ''
-function releaseLock(): void {
-  if (!lockPath) return
-  try {
-    const held = Number(fs.readFileSync(lockPath, 'utf8'))
-    if (held === process.pid) fs.rmSync(lockPath, { force: true })
-  } catch {
-    /* gone */
-  }
-  lockPath = ''
-}
-
-function takeLock(avd: string): boolean {
-  const p = path.join(os.tmpdir(), `nodeterm-android-helper-${avd}.lock`)
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      fs.writeFileSync(p, String(process.pid), { flag: 'wx', mode: 0o600 })
-      lockPath = p
-      return true
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
-      const holder = Number(fs.readFileSync(p, 'utf8').trim())
-      if (Number.isInteger(holder) && holder > 0 && holder !== process.pid && pidAlive(holder)) return false
-      fs.rmSync(p, { force: true }) // stale: its owner is gone
-    }
-  }
-  return false
-}
-
 async function attachMode(id: string): Promise<number | null> {
   const fatal = (code: string, message: string, exit: number): number => {
     event('error', { code, message, fatal: true })
@@ -1019,7 +941,7 @@ async function attachMode(id: string): Promise<number | null> {
     }
   }
   if (!known) return fatal('device-not-found', `No Android emulator named ${avd} (emulator -list-avds).`, 4)
-  if (!takeLock(avd)) return fatal('already-attached', `Another nodeterm controller already drives ${avd}.`, 3)
+  if (!takeLock(`android-helper-${avd}`)) return fatal('already-attached', `Another nodeterm controller already drives ${avd}.`, 3)
 
   const ctl = new Controller(sdk, avd, readAvd(avd, home), path.join(os.tmpdir(), `nodeterm-android-helper-${avd}.owned.json`))
   const rl = readline.createInterface({ input: process.stdin })
@@ -1042,11 +964,11 @@ async function main(): Promise<void> {
   }
   if (mode === 'list') process.exit(await listMode())
   if (mode === 'attach' && arg) {
-    const code = await attachMode(arg)
+    const code = isDroidsimId(arg) ? attachDroidsim(arg) : await attachMode(arg)
     if (code !== null) process.stdout.write('', () => process.exit(code))
     return
   }
-  process.stderr.write('usage: android-helper --version | list | attach android:<avd>\n')
+  process.stderr.write('usage: android-helper --version | list | attach android:<avd> | attach droidsim:<instance>\n')
   process.exit(2)
 }
 

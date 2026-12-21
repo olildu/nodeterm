@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { SIM_BUTTONS, type SimDeviceEntry } from '@shared/sim'
 import {
+  DROIDSIM_LABEL,
   PLATFORM_BUTTONS,
+  bootingDetail,
   bootingTitle,
+  buttonsFor,
   deviceTerm,
   fallbackDeviceBox,
   nodePlatform,
@@ -111,5 +114,29 @@ describe('pickerRows', () => {
     expect(empty({ ok: true, platforms: { ios: true, android: true } })).toMatchObject({ label: 'No iOS simulators or Android emulators found' })
     expect(empty({ ok: true, platforms: { ios: false, android: true } })).toMatchObject({ label: 'No Android emulators found' })
     expect(empty({ ok: true }, 'simctl failed')).toMatchObject({ label: 'simctl failed' })
+  })
+})
+
+describe('droidsim', () => {
+  const inst = { udid: 'droidsim:calc', name: 'Calculator (calc)', runtime: 'droidsim', booted: true, platform: 'android' as const }
+  const rows = (o: Partial<Parameters<typeof pickerRows>[0]>) => pickerRows({ devices: [], current: undefined, availability: { ok: true, platforms: { ios: true, android: true } }, ...o })
+
+  it('gets its own section, apart from the emulators, with a row to run an APK', () => {
+    const avd = { udid: 'android:Pixel_6', name: 'Pixel 6', runtime: 'Android 14', booted: false, platform: 'android' as const }
+    expect(rows({ devices: [inst, avd], droidsim: { ok: true } }).map((r) => r.label)).toEqual([
+      'Android emulators', 'Pixel 6 · Android 14', DROIDSIM_LABEL, 'Calculator (calc) · droidsim · running', 'Run an APK…'
+    ])
+  })
+  it('stays visible but off, with the install command, when droidsim is missing', () => {
+    const last = rows({ droidsim: { ok: false, hint: 'brew install' } }).at(-1)
+    expect(last).toMatchObject({ kind: 'run-apk', disabled: true, hint: 'brew install' })
+  })
+  it('offers only the buttons an app without a home screen has', () => {
+    expect(buttonsFor('android', 'droidsim:calc').map((b) => b.name)).toEqual(['back', 'voldown', 'volup'])
+    expect(buttonsFor('android', 'android:Pixel_6')).toBe(PLATFORM_BUTTONS.android)
+  })
+  it('does not promise a 20 second boot', () => {
+    expect(bootingDetail('android', 'droidsim:calc')).toBeUndefined()
+    expect(bootingDetail('android', 'android:Pixel_6')).toMatch(/20 seconds/)
   })
 })

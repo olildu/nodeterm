@@ -12,23 +12,44 @@ import { SIMULATOR_UDID } from './run-config'
  */
 export const ANDROID_SIM_ID = /^android:[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
 
+/**
+ * A droidsim instance, by name: `droidsim:<instance>`. droidsim is Google's Android-on-Mac runtime
+ * (a preview): it runs ONE app as a Mac process, with no VM and no home screen. The instance is the
+ * folder that holds the app's data; android-helper drives it like an emulator.
+ */
+export const DROIDSIM_ID = /^droidsim:[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
 export type SimPlatform = 'ios' | 'android'
 
 /**
- * A device id: a UUID the way CoreSimulator spells an iOS device, or `android:<avd>`. Anything
+ * A device id: a UUID the way CoreSimulator spells an iOS device, `android:<avd>` or `droidsim:<instance>`. Anything
  * else is "no device". This is the gate at BOTH serializer seams and in front of every helper
  * process argument, so nothing else may reach `sim-helper attach` / `android-helper attach`.
  */
 export function normalizeSimUdid(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   if (SIMULATOR_UDID.test(value)) return value.toUpperCase()
-  if (ANDROID_SIM_ID.test(value)) return value // AVD names are case-sensitive
+  if (ANDROID_SIM_ID.test(value) || DROIDSIM_ID.test(value)) return value // both are case-sensitive
   return undefined
 }
 
 /** Which helper drives a (normalized) device id. */
 export function simPlatformOf(udid: string): SimPlatform {
-  return udid.startsWith('android:') ? 'android' : 'ios'
+  return udid.startsWith('android:') || isDroidsim(udid) ? 'android' : 'ios'
+}
+
+/** An Android device that is a droidsim instance rather than an emulator. */
+export function isDroidsim(udid: string | undefined): boolean {
+  return !!udid && udid.startsWith('droidsim:')
+}
+
+/** Screen shapes offered for droidsim; a JSON profile file (absolute path) works too. */
+export const DROIDSIM_PROFILES = ['phone', 'phone-small', 'foldable', 'tablet'] as const
+
+/** What starting a droidsim instance may carry: an APK to install first, and a screen profile. */
+export interface SimBootOptions {
+  apk?: string
+  profile?: string
 }
 
 /** A device name is display text read from `simctl` output or a hand-editable project file. */
@@ -77,6 +98,8 @@ export interface SimDeviceInfo {
   scale: number
   ready: boolean
   streaming?: boolean
+  /** Something the user should know about the picture (why it is slow). Shown when it changes. */
+  notice?: string
 }
 
 /** Why a device cannot be shown. Each has its own sentence in the node (`lib/simulatorView.ts`). */
@@ -129,6 +152,8 @@ export interface SimDeviceEntry {
 export interface SimDevicesResult {
   devices: SimDeviceEntry[]
   error?: string
+  /** Whether droidsim can run here, and how to get it when it cannot. Absent = not asked (no Android helper). */
+  droidsim?: { ok: boolean; hint?: string }
 }
 
 // ─── Commands ────────────────────────────────────────────────────────────────────────────────
@@ -410,6 +435,8 @@ export interface SimApi {
   setView(udid: string, viewerId: string, view: SimViewOptions): void
   /** Boot a shut-down device WITHOUT opening Simulator.app. */
   boot(udid: string): Promise<{ ok: boolean; error?: string }>
+  /** Ask the user for an APK and start it in droidsim. No `error` on `ok: false` = they cancelled. */
+  runApk(): Promise<{ ok: true; udid: string; name: string } | { ok: false; error?: string }>
   command(udid: string, cmd: Record<string, unknown>): Promise<SimReply>
   screenshot(udid: string): Promise<SimScreenshotReply>
   /** Fire-and-forget (pointer moves, keys): never replies, errors are dropped by core. */

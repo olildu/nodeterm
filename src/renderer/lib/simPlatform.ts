@@ -1,8 +1,10 @@
 import {
+  isDroidsim,
   simPlatformOf,
   type SimAvailability,
   type SimButton,
   type SimDeviceEntry,
+  type SimDevicesResult,
   type SimEdge,
   type SimPlatform
 } from '@shared/sim'
@@ -53,6 +55,12 @@ export const PLATFORM_BUTTONS: Record<SimPlatform, ReadonlyArray<{ name: SimButt
   ]
 }
 
+/** droidsim runs one app with no home screen, so only the buttons an app itself receives exist. */
+export function buttonsFor(platform: SimPlatform, udid: string | undefined): ReadonlyArray<{ name: SimButton; title: string }> {
+  if (!isDroidsim(udid)) return PLATFORM_BUTTONS[platform]
+  return PLATFORM_BUTTONS.android.filter((b) => b.name === 'back' || b.name === 'volup' || b.name === 'voldown')
+}
+
 /**
  * Layout until the device reports its size: a typical phone of that platform in points (iPhone 15,
  * Pixel 7). Only used for the first frames of a connect; the reported size replaces it.
@@ -84,14 +92,25 @@ export function touchEdge(platform: SimPlatform, p: Point, device: Box): SimEdge
 }
 
 /** "Booting emulator…" / "Booting simulator…": an AVD cold boot takes ~20 s, so say what is happening. */
-export function bootingTitle(platform: SimPlatform): string {
-  return `Booting ${deviceTerm(platform)}…`
+export function bootingTitle(platform: SimPlatform, udid?: string): string {
+  return isDroidsim(udid) ? 'Starting the app…' : `Booting ${deviceTerm(platform)}…`
 }
+
+/** How long to expect, or undefined when it is over in a moment. */
+export function bootingDetail(platform: SimPlatform, udid?: string): string | undefined {
+  return platform === 'android' && !isDroidsim(udid) ? 'A cold boot takes about 20 seconds.' : undefined
+}
+
+export const DROIDSIM_LABEL = 'droidsim (preview): native and release builds; Flutter debug needs patches'
+export const DROIDSIM_LIMITS = 'arm64 apps only. No Wi-Fi radio, Bluetooth, camera or Play Services. Use an emulator for those.'
+export const DROIDSIM_PASSWORD_WARNING = 'droidsim logs what you type. Do not enter a real password.'
 
 export type PickerRow =
   | { kind: 'label'; label: string }
   | { kind: 'device'; device: SimDeviceEntry; label: string; current: boolean }
   | { kind: 'empty'; label: string }
+  /** Pick an APK and run it in droidsim. `hint` = what droidsim cannot do, or why the row is off. */
+  | { kind: 'run-apk'; label: string; hint: string; disabled?: boolean }
 
 /**
  * The device picker's rows. iOS-only hosts get the flat list they always had; once an Android
@@ -103,8 +122,19 @@ export function pickerRows(input: {
   current: string | undefined
   error?: string
   availability: SimAvailability | null
+  droidsim?: SimDevicesResult['droidsim']
 }): PickerRow[] {
-  const { devices, current, error, availability } = input
+  const { devices, current, error, availability, droidsim } = input
+  const droidsimRows = (rows: PickerRow[]): PickerRow[] =>
+    droidsim
+      ? [
+          { kind: 'label', label: DROIDSIM_LABEL },
+          ...rows,
+          droidsim.ok
+            ? { kind: 'run-apk', label: 'Run an APK…', hint: DROIDSIM_LIMITS }
+            : { kind: 'run-apk', label: 'Run an APK… (droidsim not installed)', disabled: true, hint: droidsim.hint ?? 'droidsim cannot run here.' }
+        ]
+      : rows
   if (devices.length === 0) {
     const android = availability?.ok === true && availability.platforms?.android === true
     const ios = !(availability?.ok === true && availability.platforms && !availability.platforms.ios)
@@ -113,7 +143,7 @@ export function pickerRows(input: {
       : android
         ? 'No Android emulators found'
         : 'No iOS simulators found'
-    return [{ kind: 'empty', label: error || none }]
+    return [{ kind: 'empty', label: error || none }, ...droidsimRows([])]
   }
   const row = (d: SimDeviceEntry): PickerRow => ({
     kind: 'device',
@@ -123,11 +153,12 @@ export function pickerRows(input: {
   })
   const platformOf = (d: SimDeviceEntry): SimPlatform => d.platform ?? simPlatformOf(d.udid)
   const ios = devices.filter((d) => platformOf(d) === 'ios')
-  const android = devices.filter((d) => platformOf(d) === 'android')
-  if (android.length === 0) return ios.map(row)
+  const android = devices.filter((d) => platformOf(d) === 'android' && !isDroidsim(d.udid))
+  const instances = devices.filter((d) => isDroidsim(d.udid))
+  if (android.length === 0 && instances.length === 0 && !droidsim) return ios.map(row)
   return [
     ...(ios.length ? [{ kind: 'label' as const, label: 'iOS simulators' }, ...ios.map(row)] : []),
-    { kind: 'label', label: 'Android emulators' },
-    ...android.map(row)
+    ...(android.length ? [{ kind: 'label' as const, label: 'Android emulators' }, ...android.map(row)] : []),
+    ...droidsimRows(instances.map(row))
   ]
 }

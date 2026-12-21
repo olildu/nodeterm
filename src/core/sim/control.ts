@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import path, { join } from 'node:path'
-import { normalizeSimUdid, simPlatformOf, type SimAgentEvent, type SimDeviceEntry, type SimStatus } from '../../shared/sim'
+import { isDroidsim, normalizeSimUdid, simPlatformOf, type SimAgentEvent, type SimDeviceEntry, type SimStatus } from '../../shared/sim'
+import { droidsimIdForApk } from './droidsim-id'
 import type { AgentDevice, AgentFailure, AgentRunOptions, SimService } from './service'
 import {
   createSimLinkLedger,
@@ -226,7 +227,7 @@ export function createSimControl(deps: SimControlDeps): (req: {
     }
     const booted = found.devices.filter((d) => d.booted)
     const lines: string[] = [
-      `iOS simulators and Android emulators on this machine: ${plural(found.devices.length, 'device')}, ${booted.length} booted. ` +
+      `iOS simulators, Android emulators and droidsim instances on this machine: ${plural(found.devices.length, 'device')}, ${booted.length} booted. ` +
         'Act with --udid <id> or --node <Simulator node id>.'
     ]
     for (const d of found.devices.slice(0, DEVICE_LIST_MAX)) lines.push(renderDeviceLine(d, byUdid.get(d.udid) ?? []))
@@ -871,7 +872,7 @@ export function createSimControl(deps: SimControlDeps): (req: {
       message:
         `booted ${dev?.name ?? udid}${size}. ` +
         (simPlatformOf(udid) === 'android'
-          ? 'No emulator window was opened. nodeterm stops this emulator a few minutes after nothing shows or drives it.'
+          ? 'No window was opened. nodeterm stops it a few minutes after nothing shows or drives it.'
           : 'No Simulator window was opened.')
     }
   }
@@ -949,22 +950,32 @@ export function createOpenSimulatorPrep(
     if ('error' in call) return fail(call.error)
     const avail = deps.service.availability()
     if (!avail.ok) return fail(`sim-unavailable: ${avail.message}`)
+    if (call.apk) call.udid ??= droidsimIdForApk(call.apk)
     const found = await deps.service.devices()
+    if (isDroidsim(call.udid) && found.droidsim?.ok !== true) {
+      return fail(`sim-unavailable: droidsim cannot run here. ${found.droidsim?.hint ?? ''}`.trim())
+    }
     const byUdid = call.udid ? found.devices.find((d) => d.udid === call.udid) : undefined
     let bound: { udid: string; name: string } | undefined
     if (call.udid) bound = { udid: call.udid, name: byUdid?.name ?? '' }
     else {
-      const booted = found.devices.filter((d) => d.booted)
+      // droidsim is a preview: it is only ever used when it was asked for.
+      const booted = found.devices.filter((d) => d.booted && !isDroidsim(d.udid))
       if (booted.length === 1) bound = { udid: booted[0].udid, name: booted[0].name }
     }
     // An agent that opens an Android emulator wants to use it, and Android attach never boots (only the
     // helper's `boot` does), so start a shut-down AVD here. The node shows it starting; a failure is not
     // fatal to the open (the node keeps its Boot button and the agent's next `sim` says why).
-    if (bound && simPlatformOf(bound.udid) === 'android' && !found.devices.find((d) => d.udid === bound.udid)?.booted) {
-      await deps.service.boot(bound.udid).catch(() => undefined)
+    if (bound && call.apk) {
+      const started = await deps.service.boot(bound.udid, { apk: call.apk, ...(call.profile ? { profile: call.profile } : {}) })
+      if (!started.ok) return fail(`sim-boot-failed: ${started.error ?? 'droidsim could not start the app'}`)
+    } else if (bound && simPlatformOf(bound.udid) === 'android' && !found.devices.find((d) => d.udid === bound.udid)?.booted) {
+      await deps.service.boot(bound.udid, call.profile ? { profile: call.profile } : {}).catch(() => undefined)
     }
     const next: Record<string, string> = { ...args }
     delete next.udid
+    delete next.apk
+    delete next.profile
     if (bound) {
       next.udid = bound.udid
       if (bound.name) next['device-name'] = bound.name

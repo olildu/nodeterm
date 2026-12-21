@@ -1,4 +1,4 @@
-import { bootingTitle, deviceTerm } from './simPlatform'
+import { bootingDetail, bootingTitle, deviceTerm } from './simPlatform'
 import {
   simPlatformOf,
   SIM_SCALE_DEFAULT,
@@ -108,11 +108,11 @@ export function simView(input: {
       // A boot in progress says so: an Android cold boot takes ~20 s, and "Connecting…" for that
       // long reads as a hang.
       if (status.device?.state === 'Booting') {
-        const android = simPlatformOf(udid) === 'android'
+        const detail = bootingDetail(simPlatformOf(udid), udid)
         return {
           kind: 'connecting',
-          title: bootingTitle(simPlatformOf(udid)),
-          ...(android ? { detail: 'A cold boot takes about 20 seconds.' } : {}),
+          title: bootingTitle(simPlatformOf(udid), udid),
+          ...(detail ? { detail } : {}),
           action: null,
           ...(status.error ? { notice: status.error.message } : {})
         }

@@ -183,3 +183,11 @@ describe('migrateLegacyAgentSimKind', () => {
     expect(migrateLegacyAgentSimKind({ kind: 'terminal' }).kind).toBe('terminal')
   })
 })
+
+describe('droidsim ids', () => {
+  it('are accepted by name only, and are an Android platform', () => {
+    expect(normalizeSimUdid('droidsim:app-release-3f2a1b')).toBe('droidsim:app-release-3f2a1b')
+    for (const bad of ['droidsim:', 'droidsim:--fresh', 'droidsim:../x', 'droidsim:a b']) expect(normalizeSimUdid(bad)).toBeUndefined()
+    expect(simPlatformOf('droidsim:x')).toBe('android')
+  })
+})

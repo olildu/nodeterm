@@ -8056,6 +8056,29 @@ only learned a platform, not a second protocol. Rules a refactor must not undo:
   the node in an Electron window, packaged builds, the adb typing route into a Flutter field (the
   route is the one the Flutter spike saw work; nt_smoke_30 smoke ran 17/17 with keyboard on AND off).
 
+### droidsim (preview): an Android app without an emulator
+
+Google's Android-on-Mac runtime (`ANDROID_CLI_APKSIM=1 android apksim`), as a second Android choice in the same
+node. Id `droidsim:<instance>`, platform `android`, driven by the SAME `android-helper` (`src/droidsim.ts`; wire
+facts and measurements in PROTOCOL.md → "droidsim"). Rules a refactor must not undo:
+- **Never the default.** `open-simulator` without `--udid` skips running instances; the emulator path is unchanged.
+- **Availability is read from the disk, never by running the command**: with the pack missing, any
+  `android apksim` call downloads ~600 MB. The verdict and the install hint ride the device list
+  (`SimDevicesResult.droidsim`); the picker shows the row disabled with that hint.
+- **Only the control socket at runtime.** The `android` command costs ~600 ms per call. It starts instances only.
+- **An instance that answers is never started again**, and only a run nodeterm started is stopped or replaced.
+- **An APK path comes from the user or a verified agent, never from a project file**: starting one runs its native
+  code as a Mac process. `project.json` holds only the instance name, and Boot starts what is installed HERE. The
+  renderer never sends a path (`sim:run-apk` opens the dialog in main).
+- **The live picture is a copy of the app's own window** (`sim-helper window`); screenshots are the fallback, never the
+  other way round. droidsim spends up to 100 ms on PNG encoding per screenshot and answers one request at a time, so
+  while the window is live nothing may poll `screenshot`. Needs the Screen Recording permission, which macOS ties to
+  the main executable's hash (unchanged between builds on one Electron version). Agents in tmux do not inherit it.
+- **Limits, stated**: arm64 only; no home, recents, power, Play Services, adb or Maestro. Flutter: release builds
+  only (Obtainium runs, ~15 fps; LocalSend build 663 crashes, SIGBUS in libflutter), and `--describe` cannot read their labels.
+- **Verified** with `control.realdroidsim.test.ts` (`NODETERM_TEST_DROIDSIM_APK=<native app>`). **Not verified**: the
+  window copy against a real window from inside the app (tests use a stand-in, for want of the permission).
+
 ## Node colors (one palette, two sections)
 
 `src/shared/node-colors.ts` is the palette AND the control boundary — the picker's list and the

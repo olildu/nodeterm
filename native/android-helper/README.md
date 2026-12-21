@@ -28,6 +28,10 @@ nodeterm's `sharp` (JPEG/PNG encoding), resolved from the app (`NODETERM_REQUIRE
 * **Ownership**: only an emulator THIS helper booted (recorded in `$TMPDIR`, surviving a helper crash) is
   stopped on quit. A user-started one is never stopped.
 
+## droidsim
+`attach droidsim:<instance>` drives Google's Android-on-Mac runtime (a preview) instead of an AVD: see the
+"droidsim" section of the protocol. `src/droidsim.ts` is the controller, `src/droidsim-core.ts` its pure half.
+
 ## Source layout (`src/`)
 `main.ts` controller + protocol · `grpc.ts` protobuf/gRPC · `sdk.ts` SDK, AVDs, discovery, ports ·
-`uiautomator.ts` dump → elements · `keys.ts` HID usage / button → W3C key.
+`uiautomator.ts` dump → elements · `wire.ts` output framing, lock, sharp · `keys.ts` HID usage / button → W3C key.

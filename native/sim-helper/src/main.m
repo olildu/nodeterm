@@ -188,7 +188,8 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "attach")) return cmdAttach(@(argv[2]));
-    fprintf(stderr, "usage: sim-helper --version | list | attach <udid>\n");
+    if (argc >= 5 && !strcmp(argv[1], "window")) return sh_window_main(atoi(argv[2]), atof(argv[3]), atof(argv[4]));
+    fprintf(stderr, "usage: sim-helper --version | list | attach <udid> | window <pid> <displayW> <displayH>\n");
     return 2;
   }
 }

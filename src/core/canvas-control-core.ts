@@ -577,7 +577,7 @@ function simVerbDocLines(): string[] {
     '  node uses, so the user watches every tap live in their node; no Simulator.app or emulator window is',
     '  opened. Verified-only. The Server Edition refuses it by name (permanent — do not retry). Pass exactly ONE action:',
     '  - `--list` — the iOS simulators (id = a UUID) and Android emulators (id = `android:<avd>`, plus the',
-    '    `adb emulator-NNNN` serial while it runs) on this machine, Booted/Shutdown, and which Simulator',
+    '    `adb emulator-NNNN` serial while it runs) and droidsim instances (id = `droidsim:<name>`) on this machine, Booted/Shutdown, and which Simulator',
     '    nodes IN YOUR PROJECT show each. It takes no target.',
     `  - \`--boot\` — boot a shut-down device headless; waits up to ${secs(SIM_BOOT_TIMEOUT_MS)} (\`--timeout\` to change).`,
     '    An Android emulator nodeterm booted is stopped a few minutes after nothing shows or drives it; one the',

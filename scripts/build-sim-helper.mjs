@@ -30,12 +30,14 @@ const outFile = path.join(outDir, 'sim-helper')
 const markerFile = path.join(outDir, '.sim-helper-build-hash')
 
 /** Bump when the recipe (flags, slices) changes in a way the sources' hash does not capture. */
-const RECIPE_REV = 'r1'
+const RECIPE_REV = 'r2'
 const ARCHS = [
   { arch: 'arm64', minOs: '11.0' },
   { arch: 'x86_64', minOs: '10.15' }
 ]
-const FRAMEWORKS = ['Foundation', 'AppKit', 'CoreImage', 'ImageIO', 'IOSurface', 'CoreGraphics']
+const FRAMEWORKS = ['Foundation', 'AppKit', 'CoreImage', 'ImageIO', 'IOSurface', 'CoreGraphics', 'CoreMedia', 'CoreVideo']
+/** Newer than the oldest macOS the helper starts on, so linked weakly (used behind @available). */
+const WEAK_FRAMEWORKS = ['ScreenCaptureKit']
 const CFLAGS = [
   '-fobjc-arc', '-O2', '-Wall', '-Wno-deprecated-declarations', '-Wno-unused-function',
   // The err out-params are only written synchronously, inside the caller's autorelease pool.
@@ -75,6 +77,7 @@ try {
     run('clang', [
       ...CFLAGS, '-arch', arch, `-mmacosx-version-min=${minOs}`,
       ...FRAMEWORKS.flatMap((f) => ['-framework', f]),
+      ...WEAK_FRAMEWORKS.flatMap((f) => ['-weak_framework', f]),
       ...sources.filter((f) => f.endsWith('.m')).map((f) => path.join(srcDir, f)),
       '-o', out
     ])

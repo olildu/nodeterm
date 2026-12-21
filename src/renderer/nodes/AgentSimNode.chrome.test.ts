@@ -80,7 +80,7 @@ describe('motion and colour discipline', () => {
 
 describe('platform switch (iOS simulator / Android emulator)', () => {
   it('takes its header buttons from the platform table, not a fixed iPhone list', () => {
-    expect(tsx).toContain('PLATFORM_BUTTONS[platform].map')
+    expect(tsx).toContain('buttonsFor(platform, udid).map')
     expect(tsx).not.toMatch(/const BUTTONS\b/)
   })
   it('sizes and rounds the screen from the reported device and the platform, never iPhone constants', () => {
@@ -94,7 +94,7 @@ describe('platform switch (iOS simulator / Android emulator)', () => {
     expect(tsx).not.toContain('edgeFor(')
   })
   it('builds the picker from the sectioned rows and says what a boot is doing', () => {
-    expect(tsx).toContain('pickerRows({ devices, current: udid, error, availability })')
-    expect(tsx).toContain('bootingTitle(platform)')
+    expect(tsx).toContain('pickerRows({ devices, current: udid, error, availability, droidsim })')
+    expect(tsx).toContain('bootingTitle(platform, udid)')
   })
 })

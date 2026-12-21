@@ -45,6 +45,7 @@ import {
   type SimAvailability,
   type SimButton,
   type SimDeviceEntry,
+  type SimDevicesResult,
   type SimPlatform,
   type SimStatus,
   type SimViewOptions
@@ -75,11 +76,13 @@ import {
 } from '../lib/simPointer'
 import { mapKeyEvent, textFromInput } from '../lib/simKeyboard'
 import {
-  PLATFORM_BUTTONS,
   bootingTitle,
   deviceTerm,
   fallbackDeviceBox,
   nodePlatform,
+  DROIDSIM_PASSWORD_WARNING,
+  bootingDetail,
+  buttonsFor,
   pickerRows,
   screenCornerFraction,
   touchEdge
@@ -109,7 +112,7 @@ const VOLUME = <path d="M2.5 6h2.5l3-2.5v9L5 10H2.5z" {...stroke} strokeWidth={1
 
 /**
  * Header button icons. Which buttons a node shows, and in what order, is the platform's
- * (`PLATFORM_BUTTONS`); this is only how each one looks. Android's home is the navigation bar's
+ * (`buttonsFor`); this is only how each one looks. Android's home is the navigation bar's
  * circle, iOS's the rounded square it always was.
  */
 function buttonIcon(name: SimButton, platform: SimPlatform): JSX.Element {
@@ -326,6 +329,10 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   }, [])
   useEffect(() => () => void (flashRef.current && clearTimeout(flashRef.current)), [])
 
+  const slow = status?.device?.notice
+  useEffect(() => {
+    if (slow) say(slow)
+  }, [slow, say])
   const view = simView({ availability, udid, status })
   const isLive = view.kind === 'live'
 
@@ -476,28 +483,39 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
     },
     [id, updateNodeData, data.titleAuto]
   )
+  const runApk = useCallback(async (): Promise<void> => {
+    const res = await sim.runApk().catch(() => ({ ok: false as const, error: 'The app could not be started.' }))
+    if (res.ok) {
+      pickDevice({ udid: res.udid, name: res.name, runtime: '', booted: false, platform: 'android' })
+      say(DROIDSIM_PASSWORD_WARNING)
+    } else if (res.error) say(res.error)
+  }, [sim, pickDevice]) // eslint-disable-line react-hooks/exhaustive-deps
   const openPicker = useCallback(
     async (anchor: HTMLElement): Promise<void> => {
       const r = anchor.getBoundingClientRect()
       let devices: SimDeviceEntry[] = []
       let error = ''
+      let droidsim: SimDevicesResult['droidsim']
       try {
         const res = await sim.devices()
         devices = Array.isArray(res.devices) ? res.devices : []
         error = res.error ?? ''
+        droidsim = res.droidsim
       } catch {
         error = 'Could not list devices.'
       }
-      const items: MenuItem[] = pickerRows({ devices, current: udid, error, availability }).map((row) =>
+      const items: MenuItem[] = pickerRows({ devices, current: udid, error, availability, droidsim }).map((row) =>
         row.kind === 'label'
           ? { type: 'label', label: row.label }
           : row.kind === 'empty'
             ? { label: row.label, onClick: () => undefined, disabled: true }
-            : { label: row.label, onClick: () => pickDevice(row.device) }
+            : row.kind === 'run-apk'
+              ? { label: row.label, onClick: () => void runApk(), disabled: row.disabled, hint: row.hint }
+              : { label: row.label, onClick: () => pickDevice(row.device) }
       )
       setMenu({ x: r.left, y: r.bottom + 4, items })
     },
-    [sim, udid, pickDevice, availability]
+    [sim, udid, pickDevice, runApk, availability]
   )
   const boot = async (): Promise<void> => {
     if (!udid || booting) return
@@ -656,7 +674,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
         )}
         <button
           className="agentsim-node__chip nodrag"
-          title={`${view.title}${view.detail ? ` — ${view.detail}` : ''} · choose device`}
+          title={`${view.title}${view.detail ? ` — ${view.detail}` : ''} · choose device${slow ? `\n${slow}` : ''}`}
           aria-label="Choose device"
           onClick={(e) => void openPicker(e.currentTarget)}
         >
@@ -667,7 +685,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
           </svg>
         </button>
         {!editingTitle && <span className="term-node__spacer" />}
-        {PLATFORM_BUTTONS[platform].map((b) => (
+        {buttonsFor(platform, udid).map((b) => (
           <button
             key={b.name}
             className="term-node__refresh agentsim-node__tool nodrag"
@@ -759,9 +777,9 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
           {!isLive && (
             <div className="agentsim-node__overlay">
               <div className="agentsim-node__card">
-                <div className="agentsim-node__card-title">{booting ? bootingTitle(platform) : view.title}</div>
-                {booting && platform === 'android' && (
-                  <div className="agentsim-node__card-detail">A cold boot takes about 20 seconds.</div>
+                <div className="agentsim-node__card-title">{booting ? bootingTitle(platform, udid) : view.title}</div>
+                {booting && bootingDetail(platform, udid) && (
+                  <div className="agentsim-node__card-detail">{bootingDetail(platform, udid)}</div>
                 )}
                 {view.detail && !booting && <div className="agentsim-node__card-detail">{view.detail}</div>}
                 {view.action === 'pick' && (

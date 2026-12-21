@@ -419,6 +419,7 @@ export const IPC = {
   simDetach: 'sim:detach',
   simView: 'sim:view',
   simBoot: 'sim:boot',
+  simRunApk: 'sim:run-apk',
   simCommand: 'sim:command',
   simScreenshot: 'sim:screenshot',
   simInput: 'sim:input',
