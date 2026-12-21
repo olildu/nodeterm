@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 import { Switch } from '@renderer/ui/Switch'
 import { useProjects } from '@renderer/state/projects'
+import { useSettings } from '@renderer/state/settings'
+import { sanitizeCloudHandoffHost } from '@shared/cloud-handoff-settings'
 import type {
   CloudHandoffAgent,
   CloudHandoffPlan,
@@ -14,14 +16,15 @@ import type {
 
 /**
  * Fork-only: the top-right Cloud button and its popover — move this tab's Claude agents to the
- * cloud box (oci-arm) and back, by running the user's `cloud-handoff` script through main
- * (main/cloud-handoff.ts). Desktop, local folder tabs only: an SSH or relay tab already runs
- * elsewhere, and a canvas without a folder has nothing to copy.
+ * user's cloud box (Settings → Agents → Cloud hand-off) and back, by running the bundled
+ * `cloud-handoff` script through main (main/cloud-handoff.ts). Desktop, local folder tabs only: an
+ * SSH or relay tab already runs elsewhere, and a canvas without a folder has nothing to copy.
+ * No host in Settings: no button.
  */
 
 /* ---------- running hand-offs, per tab (outlive the popover and tab switches) ---------- */
 
-interface Run {
+export interface Run {
   verb: CloudHandoffVerb
   lines: string[]
   done: boolean
@@ -61,6 +64,31 @@ const useRuns = create<RunState>((set) => ({
     })
 }))
 
+/** Start a long run whose progress lands in the shared run store (the popover and Settings). */
+export function startCloudRun(tabId: string, verb: 'out' | 'back' | 'back-force' | 'setup'): void {
+  const api = window.nodeTerminal.cloudHandoff
+  if (!api) return
+  wireProgress()
+  useRuns.getState().start(tabId, verb)
+  // Main reads the host from its own copy of the settings: publish a just-typed edit first.
+  void useSettings
+    .getState()
+    .flush()
+    .catch(() => undefined)
+    .then(() => api.run({ verb, tabId }))
+    .then((r) => {
+    if (!r.ok && r.error) useRuns.getState().push({ tabId, verb, line: r.error })
+    // A refusal before the script ran (not configured, already running) sends no `done` event.
+    if (!r.ok && !useRuns.getState().runs[tabId]?.done)
+      useRuns.getState().push({ tabId, verb, done: true, ok: false })
+    })
+}
+
+/** The latest run for an id (a tab, or Settings' own setup id). */
+export function useCloudRun(tabId: string): Run | undefined {
+  return useRuns((s) => s.runs[tabId])
+}
+
 let progressWired = false
 function wireProgress(): void {
   const api = window.nodeTerminal.cloudHandoff
@@ -78,6 +106,7 @@ export function runPhase(run: Pick<Run, 'lines' | 'verb'>): string {
 }
 
 function runPhaseText(run: Pick<Run, 'lines' | 'verb'>): string {
+  if (run.verb === 'setup') return 'Setting up box'
   const last = run.lines[run.lines.length - 1] ?? ''
   const wait = /waiting for (\d+) agent/i.exec(last)
   if (wait) return `Waiting for ${wait[1]} agent${wait[1] === '1' ? '' : 's'}`
@@ -254,17 +283,19 @@ export function CloudHandoffButton({
     const p = s.projects.find((x) => x.id === projectId)
     return !!(p && p.cwd && !p.ssh && !p.remote)
   })
+  const host = useSettings((s) => sanitizeCloudHandoffHost(s.settings.cloudHandoffHost))
   const run = useRuns((s) => s.runs[projectId])
   const [where, setWhere] = useState<CloudHandoffWhere | null>(null)
   const [missing, setMissing] = useState(false)
   const [anchor, setAnchor] = useState<{ right: number; bottom: number } | null>(null)
 
   const refreshWhere = useCallback(async () => {
-    if (!api || !eligible) return
+    if (!api || !eligible || !host) return
     const r = await api.run({ verb: 'where', tabId: projectId })
-    if (r.notInstalled) setMissing(true)
+    // Re-read on every poll, so a script installed (or a host set) while the app runs shows the button.
+    setMissing(!!r.notInstalled || !!r.notConfigured)
     setWhere(r.ok ? (r.data as CloudHandoffWhere) : null)
-  }, [api, eligible, projectId])
+  }, [api, eligible, projectId, host])
 
   useEffect(() => {
     wireProgress()
@@ -279,7 +310,7 @@ export function CloudHandoffButton({
     if (run?.done) void refreshWhere()
   }, [run?.done, refreshWhere])
 
-  if (!api || !eligible || missing) return null
+  if (!api || !eligible || !host || missing) return null
   const moving = !!run && !run.done
   const onBox = where?.where && where.where !== 'mac'
   const cls = moving ? 'cloud-btn cloud-btn--moving' : onBox ? 'cloud-btn cloud-btn--box' : 'cloud-btn'
@@ -351,7 +382,7 @@ function AgentList({
               ) : onBox && !a.closed && a.attached === false && hasNode(a.canvas || a.node) ? (
                 <button
                   className="cloud-pop__open"
-                  title="Its node is not showing the agent on the box (after a Mac restart, or a stopped connection)."
+                  title="Its node is not showing the agent on the box (after a computer restart, or a stopped connection)."
                   disabled={reconnecting.has(a.node)}
                   onClick={() => {
                     onReconnect(a.node)
@@ -437,7 +468,9 @@ function CloudHandoffPopover({
 
   const moving = !!run && !run.done
   const onBox = !!plan && plan.where !== 'mac'
-  const host = plan?.host ?? 'oci-arm'
+  const settingsHost = useSettings((s) => sanitizeCloudHandoffHost(s.settings.cloudHandoffHost))
+  const host = plan?.host || settingsHost || 'the cloud box'
+  const notSetUp = plan?.box === 'not-set-up'
   const name = plan?.tab.name ?? ''
   const all: CloudHandoffAgent[] = plan?.agents ?? []
   const agents = all.filter((a) => !a.station)
@@ -463,12 +496,7 @@ function CloudHandoffPopover({
   }
   const macChanged = !!run?.done && run.ok === false && run.lines.some((l) => /changed on the Mac since the hand-off/i.test(l))
 
-  const startRun = (verb: 'out' | 'back' | 'back-force'): void => {
-    useRuns.getState().start(projectId, verb)
-    void api.run({ verb, tabId: projectId }).then((r) => {
-      if (!r.ok && r.error) useRuns.getState().push({ tabId: projectId, verb, line: r.error })
-    })
-  }
+  const startRun = (verb: 'out' | 'back' | 'back-force' | 'setup'): void => startCloudRun(projectId, verb)
 
   const sendQueue = async (): Promise<void> => {
     const node = queueNode || agents[0]?.node
@@ -615,9 +643,19 @@ function CloudHandoffPopover({
         )}
 
         <div className="cloud-pop__actions">
-          {onBox && plan && (
-            <button className="cloud-pop__link" onClick={() => window.nodeTerminal.shell.openExternal(plan.site)}>
+          {onBox && plan?.site && (
+            <button className="cloud-pop__link" onClick={() => plan.site && window.nodeTerminal.shell.openExternal(plan.site)}>
               Status page
+            </button>
+          )}
+          {!onBox && !queueOpen && (
+            <button
+              className={notSetUp ? 'cloud-pop__btn cloud-pop__btn--primary' : 'cloud-pop__link'}
+              title={`Install or update the hand-off service on ${host}`}
+              disabled={moving}
+              onClick={() => startRun('setup')}
+            >
+              Set up box
             </button>
           )}
           <span className="cloud-pop__spacer" />

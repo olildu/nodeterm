@@ -3,6 +3,7 @@ import path from "path";
 import { writeFileAtomic } from "./fs-atomic";
 import { IPC } from "../shared/ipc";
 import { isNewProjectStorage } from "../shared/project-storage";
+import { sanitizeCloudHandoffSettings } from "../shared/cloud-handoff-settings";
 import { sanitizeDoneBuzzSettings } from "../shared/done-buzz";
 import { platform } from "./platform";
 import { DEFAULT_SETTINGS, type Settings } from "../shared/types";
@@ -100,6 +101,8 @@ function mergeSettings(saved: Partial<Settings> | null | undefined): Settings {
   const bg = merged.runInBackgroundOnClose as unknown;
   if (bg !== "auto" && bg !== "on" && bg !== "off")
     merged.runInBackgroundOnClose = DEFAULT_SETTINGS.runInBackgroundOnClose;
+  // Cloud hand-off: the host becomes an ssh argument, so a hand-edited value is checked here.
+  Object.assign(merged, sanitizeCloudHandoffSettings(merged));
   // Buzz-on-finish: the ntfy topic becomes part of a URL, so a hand-edited value is checked here.
   Object.assign(merged, sanitizeDoneBuzzSettings(merged));
   // Pre-release switch that became the "Liquid Glass" appearance; honoured once so a tester's

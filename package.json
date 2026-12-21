@@ -128,6 +128,10 @@
         {
           "from": "resources/licenses",
           "to": "licenses"
+        },
+        {
+          "from": "resources/cloud-handoff",
+          "to": "cloud-handoff"
         }
       ],
       "extendInfo": {

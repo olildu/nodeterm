@@ -2437,6 +2437,14 @@ export interface Settings {
    *  footprint across restarts. Independent of manual "Pause session", which always persists this
    *  way regardless of this setting. */
   agentHibernationPersistAcrossRestart: boolean
+  /** Fork-only, desktop: the Cloud hand-off box, as an SSH host alias from ~/.ssh/config (key
+   *  login). Empty = the feature is off and no Cloud button shows. Sanitized on load
+   *  (`sanitizeCloudHandoffHost`): it ends up as an ssh argument. */
+  cloudHandoffHost: string
+  /** How claude starts on the box when a tab moves there (after `claude`, before `--resume`). */
+  cloudHandoffClaudeArgs: string
+  /** Memory the box must have free per moved agent before a hand-off goes ahead (MB). */
+  cloudHandoffMbPerAgent: number
   /** Send anonymous usage data: the version/OS telemetry ping, and the open-project count on the
    *  /v1/check call (`openProjects`, a number only — never names, paths or hosts). Opt-OUT
    *  (default on): nothing personal, client IP never stored. Turn it off in Settings → Privacy
@@ -2713,6 +2721,10 @@ export const DEFAULT_SETTINGS: Settings = {
   agentMessagingDefault: false,
   agentHibernationIdleMinutes: 30,
   agentHibernationPersistAcrossRestart: false,
+  // Off until the user names their own box; the button only shows once there is one.
+  cloudHandoffHost: '',
+  cloudHandoffClaudeArgs: '--permission-mode auto',
+  cloudHandoffMbPerAgent: 1200,
   // Opt-out (default on). Existing users pick this up on hydrate ONLY if their settings.json has
   // no telemetryEnabled key yet; anyone who already saved settings keeps their stored value.
   telemetryEnabled: true,
@@ -4825,6 +4837,7 @@ export interface OpenLinkApi {
 /** Fork-only: the cloud hand-off script's verbs the Cloud button may run (main/cloud-handoff.ts). */
 export type CloudHandoffVerb =
   | 'where' | 'plan' | 'out' | 'back' | 'back-force' | 'queue' | 'warm-on' | 'warm-off' | 'reconnect' | 'cancel' | 'bind'
+  | 'setup'
 
 export interface CloudHandoffRequest {
   verb: CloudHandoffVerb
@@ -4884,7 +4897,10 @@ export interface CloudHandoffPlan {
   problems: string[]
   free_mb?: number | null
   queued: number
-  site: string
+  /** The status site's public address, when the box's overseer-config.json names one. */
+  site?: string | null
+  /** Whether the box can take a hand-off: `not-set-up` means "Set up box" has not run there. */
+  box?: 'ready' | 'not-set-up' | 'unreachable'
 }
 
 export interface CloudHandoffWhere {
@@ -4896,12 +4912,15 @@ export interface CloudHandoffWhere {
 }
 
 /** `where`/`plan` answer with their JSON in `data`; long verbs stream `cloudHandoffProgress` and
- *  resolve when the script exits. `notInstalled`: the script is not on this machine. */
+ *  resolve when the script exits. `notInstalled`: the script is not on this machine.
+ *  `notConfigured`: no box host in Settings. `timedOut`: a short verb hit the app's own limit. */
 export interface CloudHandoffResult {
   ok: boolean
   data?: unknown
   error?: string
   notInstalled?: boolean
+  notConfigured?: boolean
+  timedOut?: boolean
 }
 
 export interface CloudHandoffProgress {

@@ -1,0 +1,1954 @@
+#!/usr/bin/env python3
+"""Move a nodeterm tab's Claude agents to a cloud box and back.
+
+  handoff status                  every tab, its Claude agents, and where it is
+  handoff plan <tab>              dry run: agents, folders, sizes, checks
+  handoff sync <tab>              copy code + conversations up now, agents keep running
+  handoff out  <tab> [--folder P]...   wait for idle, copy, stop here, resume on the box
+  handoff back <tab> [--force]    wait for idle there, copy back, resume here
+  handoff queue <tab> <agent> <task...>   next task for an agent, delivered when it goes idle on the box
+  handoff warm on|off <tab>       background sync every 20 min while you work
+  handoff setup                   install or update the box side (overseer, hooks, canvas stand-in)
+
+<tab> is a tab name or project id as nodeterm shows it. Only Claude nodes move.
+State lives in ~/.cloud-handoff/. Standard library only; runs on macOS's python3 (3.9).
+
+The box is an SSH host alias (key login, no prompts), given in HANDOFF_HOST. Optional:
+HANDOFF_CLAUDE_ARGS (how claude starts on the box), HANDOFF_MB_PER_AGENT (memory to reserve).
+"""
+import argparse, glob, hashlib, json, os, re, shlex, shutil, subprocess, sys, time
+
+# No default host: the box is the user's own machine, named in nodeterm's settings (or the env).
+HOST = os.environ.get('HANDOFF_HOST', '').strip()
+RSOCK = 'handoff'                       # tmux -L socket on the box
+LSOCK = 'node-terminal'                 # nodeterm's tmux socket on the Mac
+NT = os.path.expanduser('~/Library/Application Support/node-terminal')
+HOME = os.path.expanduser('~')
+STATE = os.path.join(HOME, '.cloud-handoff')
+CLAUDE_ARGS = os.environ.get('HANDOFF_CLAUDE_ARGS', '--permission-mode auto').strip()
+try:
+    MB_PER_AGENT = int(os.environ.get('HANDOFF_MB_PER_AGENT', 1200))
+except ValueError:
+    MB_PER_AGENT = 1200
+# The canvas-control dir of THIS Mac's nodeterm; the box puts its stand-in shim at the same path,
+# so a handed-off manager's `sh ".../canvas-control/nodeterm.sh"` calls keep working there.
+CANVAS_CONTROL = os.path.join(NT, 'canvas-control')
+MB_HEADROOM = 2048
+ALWAYS_EXCLUDE = ['.DS_Store', '.nodeterm/']   # nodeterm rewrites .nodeterm/ all day; it is per machine
+
+
+JSON_OUT = os.environ.get('HANDOFF_JSON') == '1'      # set by nodeterm's Cloud button
+
+# Cancel (SIGTERM from the Cloud button) is honoured only while nothing has been stopped yet:
+# copying and waiting are safe to abandon; once agents are being stopped, the move finishes.
+CRITICAL = {'on': False, 'cancel_asked': False}
+
+
+def _on_term(signum, frame):
+    if CRITICAL['on']:
+        CRITICAL['cancel_asked'] = True
+        log('cancel asked, but the agents are already being moved; finishing so nothing is left half-done')
+        return
+    log('cancelled: nothing was stopped or moved; the agents keep running where they were')
+    sys.exit(130)
+
+
+import signal  # noqa: E402
+signal.signal(signal.SIGTERM, _on_term)
+
+
+def log(msg):
+    if JSON_OUT:
+        print(json.dumps({'t': time.strftime('%H:%M:%S'), 'msg': msg}), flush=True)
+    else:
+        print(time.strftime('%H:%M:%S'), msg, flush=True)
+
+
+def die(msg):
+    if JSON_OUT:
+        print(json.dumps({'error': msg}), flush=True)
+    print('handoff: ' + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+# One shared SSH connection for every call to the box (ssh, rsync, git push/fetch): each fresh
+# connection costs about a second from the office, and a move makes hundreds of calls.
+CM = ['-o', 'ControlMaster=auto', '-o', f'ControlPath={os.path.join(STATE, "cm-%C")}', '-o', 'ControlPersist=180',
+      '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4']
+SSH_CMD = 'ssh ' + ' '.join(shlex.quote(x) for x in CM)
+os.environ['GIT_SSH_COMMAND'] = SSH_CMD                  # git push/fetch to the box ride the same connection
+
+# A dropped connection is retried, never fatal on the first try: rsync continues from the files it
+# already sent (--partial keeps a half-sent file), git push/fetch only send what is missing.
+NET_RETRIES = [5, 15, 30]
+NET_ERR = re.compile(r'connection|broken pipe|unexpected end of file|timed out|reset by peer|result too large|'
+                     r'kex_exchange|lost connection|could not read from remote', re.I)
+
+
+def is_net_failure(r):
+    return r.returncode in (255, 12, 30, 35, 10) or bool(NET_ERR.search(r.stderr or ''))
+
+
+def reset_master():
+    """Close the shared SSH connection so the next call opens a fresh one. When the link under it
+    dies (the Mac slept, the network changed), its local socket still answers, so a retry through
+    it fails the same way every time ('mux_client_request_session: write packet: Broken pipe')."""
+    subprocess.run(['ssh', *CM, '-O', 'exit', HOST], capture_output=True, text=True)
+
+
+def run(cmd, check=True, capture=True, net=False, **kw):
+    attempts = len(NET_RETRIES) + 1 if net else 1
+    for i in range(attempts):
+        r = subprocess.run(cmd, text=True, capture_output=capture, **kw)
+        if r.returncode == 0 or not net or not is_net_failure(r) or i == attempts - 1:
+            break
+        log(f'connection dropped ({(r.stderr or "").strip().splitlines()[-1:] or ["exit " + str(r.returncode)]}); '
+            f'retrying ({i + 2} of {attempts}) in {NET_RETRIES[i]} s')
+        reset_master()
+        time.sleep(NET_RETRIES[i])
+    if check and r.returncode != 0:
+        die(f"failed ({r.returncode}): {' '.join(map(str, cmd))[:200]}\n{(r.stderr or '').strip()[:800]}")
+    return r
+
+
+def ssh(script, check=True, **kw):
+    return run(['ssh', *CM, HOST, script], check=check, net=True, **kw)
+
+
+def q(s):
+    return shlex.quote(str(s))
+
+
+# ---------- nodeterm tabs and Claude agents ----------
+
+def tabs():
+    w = json.load(open(os.path.join(NT, 'workspace.json')))
+    out = []
+    for e in w.get('entries', []):
+        f = None
+        if e.get('cwd'):
+            f = os.path.join(e['cwd'], '.nodeterm', 'project.json')
+        elif e.get('dataFile'):
+            f = os.path.join(NT, 'inline-projects', e['id'] + '.json')   # tab with no folder of its own
+        out.append({'id': e['id'], 'name': e.get('name', e['id']), 'cwd': e.get('cwd'),
+                    'file': f, 'closed': bool(e.get('closed'))})
+    return out
+
+
+def find_tab(key):
+    hits = [t for t in tabs() if key in (t['id'], t['name'])]
+    if not hits:
+        die(f"no tab named {key!r}. Tabs: {', '.join(t['name'] for t in tabs())}")
+    if len(hits) > 1:
+        die(f"{key!r} matches several tabs; use the id: {', '.join(t['id'] for t in hits)}")
+    t = hits[0]
+    if not t['cwd'] or not t['file'] or not os.path.exists(t['file']):
+        die(f"tab {t['name']} has no project folder on disk; it cannot be handed off")
+    return t
+
+
+def parse_registry(text):
+    dec, i, out = json.JSONDecoder(), 0, []
+    text = text.strip()
+    while i < len(text):
+        while i < len(text) and text[i] in ' \n\r\t':
+            i += 1
+        if i >= len(text):
+            break
+        try:
+            obj, i = dec.raw_decode(text, i)
+            out.append(obj)
+        except ValueError:
+            nxt = text.find('{', i + 1)
+            if nxt < 0:
+                break
+            i = nxt
+    return out
+
+
+def resolve_parked(reg):
+    """An agent that parked its conversation as a background job (parkedJobId) stops updating its
+    own status: it stays at whatever it was when it parked, often 'busy', for hours (seen on the box,
+    2026-12-09: 'busy' from 10:41 while the agent sat idle). The job's own record (same jobId) keeps
+    the live status, so take it from there. With no live job record, keep the agent's own."""
+    jobs = {d['jobId']: d for d in reg if d.get('jobId')}
+    for d in reg:
+        job = jobs.get(d.get('parkedJobId') or '')
+        if job and job is not d and 'status' in job:
+            d['status'] = job['status']
+            d['statusUpdatedAt'] = job.get('statusUpdatedAt', d.get('statusUpdatedAt'))
+    return reg
+
+
+def local_registry():
+    out = []
+    for f in glob.glob(os.path.join(HOME, '.claude', 'sessions', '*.json')):
+        try:
+            d = json.load(open(f))
+            os.kill(int(d['pid']), 0)
+            out.append(d)
+        except Exception:
+            pass
+    return resolve_parked(out)
+
+
+REMOTE_REG = ('for f in ~/.claude/sessions/*.json; do [ -e "$f" ] || continue; '
+              'p=$(basename "$f" .json); kill -0 "$p" 2>/dev/null && { cat "$f"; echo; }; done; true')
+
+
+def remote_registry():
+    return resolve_parked(parse_registry(ssh(REMOTE_REG).stdout))
+
+
+def by_tmux(reg, prefix):
+    for d in reg:
+        if (d.get('tmux') or '').startswith(prefix + ':'):
+            return d
+    return None
+
+
+def tab_agents(t, reg=None):
+    reg = local_registry() if reg is None else reg
+    proj = json.load(open(t['file']))
+    agents = []
+    for n in proj.get('nodes', []):
+        if n.get('kind') != 'terminal' or n.get('agentId') != 'claude':
+            continue
+        cwd = os.path.normpath(os.path.join(t['cwd'], n.get('cwd') or '.'))
+        live = by_tmux(reg, 'nt-' + n['id'])
+        sid = (live or {}).get('sessionId') or n.get('agentSessionId')
+        agents.append({'node': n['id'], 'title': n.get('title') or n['id'], 'cwd': cwd, 'sid': sid,
+                       'pid': (live or {}).get('pid'), 'status': (live or {}).get('status', 'stopped')})
+    return agents
+
+
+# ---------- folders, excludes, fingerprints, snapshots ----------
+
+def git(folder, *args, check=True):
+    return run(['git', '-C', folder, *args], check=check)
+
+
+
+
+IGNORED = 'git ls-files -z --others --ignored --exclude-standard --directory 2>/dev/null || true'
+
+
+
+
+FP = ("git rev-parse HEAD 2>/dev/null; git status --porcelain=v1 -uall -- . ':(exclude).nodeterm' 2>/dev/null | sort; "
+      "git diff HEAD --binary -- . ':(exclude).nodeterm' 2>/dev/null")
+
+
+# Version 2 also covers what FP misses and the copy back still overwrites: the CONTENT of untracked
+# files (FP sees only their names, so an edit to an untracked notes.md went unnoticed) and every local
+# branch (the copy back force-fetches each branch the box moved, dropping Mac commits on it).
+# A state saved by version 1 is compared with version 1, so a tab already out is judged as before.
+FP_V = 2
+UNTRACKED = "git ls-files -z -o --exclude-standard -- . ':(exclude).nodeterm' 2>/dev/null"
+
+
+def fingerprint(folder, v=FP_V):
+    h = hashlib.sha256()
+    if os.path.exists(os.path.join(folder, '.git')):
+        h.update(run(['sh', '-c', FP], cwd=folder, check=False).stdout.encode())
+        if v >= 2:
+            h.update(run(['git', 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/'],
+                         cwd=folder, check=False).stdout.encode())
+            names = run(['sh', '-c', UNTRACKED], cwd=folder, check=False).stdout.split('\0')
+            for name in sorted(n for n in names if n):
+                try:
+                    s = os.lstat(os.path.join(folder, name))
+                    h.update(f'{name}\0{s.st_size} {s.st_mtime_ns}\n'.encode())
+                except OSError:
+                    h.update(f'{name}\0gone\n'.encode())
+    else:                                   # not a repo: names, sizes and mtimes of every file
+        for root, dirs, files in sorted(os.walk(folder)):
+            dirs.sort()
+            for name in sorted(files):
+                try:
+                    s = os.stat(os.path.join(root, name))
+                    h.update(f'{os.path.relpath(os.path.join(root, name), folder)} {s.st_size} {int(s.st_mtime)}\n'.encode())
+                except OSError:
+                    pass
+    return h.hexdigest()
+
+
+def snapshot(folder, label, remote=False):
+    """A ref (not a tag, so it never rides a push) holding the exact working state."""
+    if not os.path.exists(os.path.join(folder, '.git')) and not remote:
+        return None
+    ref = f"refs/handoff/{time.strftime('%Y%m%d-%H%M%S')}-{label}"
+    sh = (f'cd {q(folder)} && [ -e .git ] && s=$(git stash create 2>/dev/null); '
+          f'[ -n "$s" ] || s=$(git rev-parse HEAD 2>/dev/null); [ -n "$s" ] && git update-ref {ref} $s && echo {ref} $s')
+    r = ssh(sh, check=False) if remote else run(['sh', '-c', sh], check=False)
+    return r.stdout.strip() or None
+
+
+def backup_outside(folder, tab_name, lay=None):
+    """Save the Mac's version of a folder where the copy back cannot touch it.
+
+    A ref inside the repo is not enough: bringing the tab back makes .git match the box,
+    which deletes refs and objects that exist only on the Mac."""
+    d = os.path.join(STATE, 'backups')
+    os.makedirs(d, exist_ok=True)
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    name = f"{tab_name}-{os.path.basename(folder)}-{stamp}".replace('/', '_').replace(' ', '_')
+    if os.path.exists(os.path.join(folder, '.git')):
+        ref = f'refs/handoff/{stamp}-{os.path.basename(folder)}-mac-before-back'
+        sha = run(['sh', '-c', 's=$(git stash create); [ -n "$s" ] || s=$(git rev-parse HEAD); echo $s'],
+                  cwd=folder).stdout.strip()
+        git(folder, 'update-ref', ref, sha)
+        path = os.path.join(d, name + '.bundle')
+        git(folder, 'bundle', 'create', path, ref)
+        log(f'  saved the Mac version of {folder} to {path} (ref {ref})')
+        return {'folder': folder, 'bundle': path, 'ref': ref}
+    path = os.path.join(d, name + '.tar.gz')
+    base = os.path.basename(folder)
+    if lay and lay.get('plain_root') == folder:
+        # The copy back touches only the root's loose text files (plain_down): not the repos inside
+        # (bundled above), builds, media or big files. Tarring the whole root once took 12 GB of
+        # QA media and filled the disk, so stage just the files plain_down can reach.
+        stage = os.path.join(STATE, 'tmp', 'backup-' + name)
+        shutil.rmtree(stage, ignore_errors=True)
+        os.makedirs(os.path.join(stage, base))
+        try:
+            run(['rsync', '-a', '--prune-empty-dirs', *tree_filter(plain_excludes(lay), plain=True),
+                 folder.rstrip('/') + '/', os.path.join(stage, base) + '/'])
+            run(['tar', '-czf', path, '-C', stage, base], env={**os.environ, 'COPYFILE_DISABLE': '1'})  # no ._ files
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        log(f'  saved the Mac version of {folder} (its loose text files, all the copy back can change) to {path}')
+        return {'folder': folder, 'tar': path}
+    run(['tar', '-czf', path, '-C', os.path.dirname(folder), base])
+    log(f'  saved the Mac version of {folder} to {path}')
+    return {'folder': folder, 'tar': path}
+
+
+def restore_ref(b):
+    if b.get('bundle'):
+        git(b['folder'], 'fetch', '-q', b['bundle'], f"{b['ref']}:{b['ref']}", check=False)
+        log(f"  the Mac version stays reachable as {b['ref']}  (git -C {b['folder']} stash apply {b['ref']})")
+
+
+
+
+# ---------- workspace layout: every repo, worktree and plain folder a tab works in ----------
+#
+# A tab's folder often holds several repos, their worktrees and plain notes/tracker folders.
+# History never travels as files: the box clones each repo from its git host once (fast there),
+# the Mac then pushes only what the host lacks straight into the box's copy, and rsync carries
+# just the working files (edits, untracked files). Builds and caches never travel.
+
+BUILD_DIRS = ['build/', '.dart_tool/', '.gradle/', 'Pods/', 'DerivedData/', 'node_modules/', '.venv/',
+              'venv/', '__pycache__/', 'dist/', 'out/', '.next/', '.turbo/', '.cxx/', '.fvm/flutter_sdk',
+              'ephemeral/', '.pub-cache/', 'coverage/']
+MAX_PLAIN_FILE = '20m'                  # loose files outside repos above this stay on the Mac (APKs, videos)
+# Outside the repos only TEXT travels: notes, briefs, plans, trackers, scripts. Screenshots, videos,
+# archives and builds stay on the Mac (agents write code; a QA folder can hold a gigabyte of media).
+TEXT_EXT = ['md', 'markdown', 'txt', 'rst', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'csv',
+            'tsv', 'xml', 'html', 'htm', 'css', 'scss', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'rb', 'sh',
+            'bash', 'zsh', 'fish', 'dart', 'kt', 'kts', 'swift', 'java', 'go', 'rs', 'sql', 'graphql', 'gql',
+            'diff', 'patch', 'log', 'env', 'properties', 'gradle', 'lock']
+TEXT_NAMES = ['README', 'Makefile', 'Dockerfile', 'LICENSE', '.gitignore', '.env*']
+SCAN_DEPTH = 3
+
+
+def git_toplevel(path):
+    r = git(path, 'rev-parse', '--show-toplevel', '--git-common-dir', check=False) if os.path.isdir(path) else None
+    if not r or r.returncode != 0:
+        return None, None
+    top, common = r.stdout.split('\n')[:2]
+    common = os.path.normpath(os.path.join(path, common))
+    main = os.path.dirname(common) if os.path.basename(common) == '.git' else top
+    return top, main
+
+
+def scan_git_dirs(root):
+    """Paths under root (depth <= SCAN_DEPTH) holding a .git entry, skipping build/cache dirs."""
+    skip = {d.rstrip('/') for d in BUILD_DIRS} | {'.git', '.nodeterm'}
+    found = []
+    for cur, dirs, files in os.walk(root):
+        depth = cur[len(root):].count(os.sep)
+        if '.git' in dirs or '.git' in files:
+            found.append(cur)
+            if cur != root:
+                dirs[:] = []                    # a repo's own subfolders are its business
+                continue
+        dirs[:] = [d for d in dirs if d not in skip and depth < SCAN_DEPTH]
+    return found
+
+
+def tree_head(path):
+    b = git(path, 'symbolic-ref', '-q', '--short', 'HEAD', check=False).stdout.strip()
+    return {'branch': b} if b else {'sha': git(path, 'rev-parse', 'HEAD', check=False).stdout.strip()}
+
+
+def workspace(t, agents, extra=()):
+    """{'root', 'repos': [{main, origin, trees: [{path, head}]}], 'plain_root'} for a tab. Never dies."""
+    root = t['cwd']
+    tops = set()
+    for a in agents:
+        top, _ = git_toplevel(a['cwd'])
+        if top:
+            tops.add(top)
+    root_top, _ = git_toplevel(root)
+    if not root_top:
+        tops.update(scan_git_dirs(root))
+    for f in extra:
+        f = os.path.abspath(os.path.expanduser(f))
+        top, _ = git_toplevel(f)
+        tops.add(top or f)
+    repos = {}
+    for top in sorted(tops):
+        top_, main = git_toplevel(top)
+        if not top_:
+            continue
+        r = repos.setdefault(main, {'main': main, 'trees': [], 'origin': None})
+        if top_ not in [x['path'] for x in r['trees']]:
+            r['trees'].append({'path': top_, 'head': tree_head(top_)})
+    for r in repos.values():
+        r['origin'] = git(r['main'], 'remote', 'get-url', 'origin', check=False).stdout.strip() or None
+        r['branches'] = len(git(r['main'], 'for-each-ref', '--format=x', 'refs/heads', check=False).stdout.split())
+    return {'root': root, 'repos': list(repos.values()), 'plain_root': None if root_top else root}
+
+
+def layout_paths(lay):
+    """Every folder whose contents travel: each tree, plus the plain root."""
+    out = [tr['path'] for r in lay['repos'] for tr in r['trees']]
+    if lay['plain_root']:
+        out.append(lay['plain_root'])
+    return out
+
+
+def write_excludes(name, pats):
+    os.makedirs(os.path.join(STATE, 'tmp'), exist_ok=True)
+    p = os.path.join(STATE, 'tmp', hashlib.sha1(name.encode()).hexdigest() + '.exclude')
+    with open(p, 'w') as fh:
+        fh.write('\n'.join(pats) + '\n')
+    return p
+
+
+
+
+BIG_FILES = f"find . -type f -size +{MAX_PLAIN_FILE[:-1]}M -not -path '*/.git/*' 2>/dev/null; true"
+
+
+def plain_excludes(lay):
+    """Build dirs, the repos inside, and every file over the size limit on EITHER machine
+    (excluded = never copied AND never deleted: a QA build folder full of APKs stays on the Mac)."""
+    root = lay['plain_root']
+    pats = ALWAYS_EXCLUDE + BUILD_DIRS
+    big = run(['sh', '-c', BIG_FILES], cwd=root, check=False).stdout if os.path.isdir(root) else ''
+    big += '\n' + ssh(f'cd {q(root)} 2>/dev/null && {BIG_FILES}', check=False).stdout
+    pats += sorted({'/' + b[2:] for b in big.split('\n') if b.startswith('./')})
+    for p in layout_paths(lay):
+        if p != root and inside(p, root):
+            pats.append('/' + os.path.relpath(p, root) + '/')
+    return write_excludes(f'plain{root}', pats)
+
+
+def tree_filter(excl, plain=False):
+    """rsync filter for one tree. plain_down and the root backup both use it, so the backup holds
+    exactly the files the copy back can overwrite or delete."""
+    args = ['--exclude', '.git', '--exclude-from', excl]
+    if plain:                                   # text only; everything else is excluded (= never deleted either)
+        args += ['--include', '*/'] + [x for e in TEXT_EXT for x in ('--include', f'*.{e}')] \
+            + [x for n in TEXT_NAMES for x in ('--include', n)] + ['--exclude', '*']
+    return args
+
+
+def rsync_tree(src, dst, excl, plain=False):
+    args = ['rsync', '-a', '--partial', '-e', SSH_CMD, '--delete', *tree_filter(excl, plain)]
+    run(args + [src.rstrip('/') + '/', dst.rstrip('/') + '/'], net=True)
+
+
+SET_HEAD = ('if [ -n "$B" ]; then git symbolic-ref HEAD "refs/heads/$B"; else git update-ref --no-deref HEAD "$S"; fi '
+            '&& git reset -q --hard')
+
+
+def box_heads(main):
+    out = ssh(f"git -C {q(main)} for-each-ref --format='%(refname) %(objectname)' refs/heads 2>/dev/null; true").stdout
+    return dict(line.split(' ', 1) for line in out.split('\n') if ' ' in line)
+
+
+PROGRESS = {'done': 0, 'total': 0}
+
+
+def tick_tree(path, note='files'):
+    PROGRESS['done'] += 1
+    log(f"  [{PROGRESS['done']}/{PROGRESS['total']}] {note}: {os.path.basename(path)}")
+
+
+def start_progress(lay):
+    PROGRESS['done'] = 0
+    PROGRESS['total'] = sum(len(r['trees']) for r in lay['repos']) + (1 if lay['plain_root'] else 0)
+
+
+# ---- per-tree fingerprints: a tree identical on both sides since its last copy is skipped ----
+# Same code on the Mac and the box; a fingerprint is only ever compared with one from the same
+# machine. Covers HEAD, the branch, staged/unstaged changes and untracked files (name, size, mtime).
+
+FP_PY = r"""
+import hashlib, json, os, subprocess, sys
+out = {}
+for p in sys.argv[1:]:
+    if not os.path.exists(os.path.join(p, '.git')):
+        out[p] = None
+        continue
+    h = hashlib.sha256()
+    g = lambda *a: subprocess.run(['git', '-C', p, *a], capture_output=True).stdout
+    x = ['--', '.', ':(exclude).nodeterm']
+    for part in (g('rev-parse', 'HEAD'), g('symbolic-ref', '-q', 'HEAD'), g('status', '--porcelain=v1', '-uall', *x),
+                 g('diff', 'HEAD', '--binary', *x)):
+        h.update(part)
+    for f in g('ls-files', '-z', '--others', '--exclude-standard', *x).split(b'\0'):
+        if f:
+            try:
+                st = os.stat(os.path.join(p, f.decode('utf-8', 'surrogateescape')))
+                h.update(f + b' %d %d\n' % (st.st_size, int(st.st_mtime)))
+            except OSError:
+                pass
+    out[p] = h.hexdigest()
+print(json.dumps(out))
+"""
+
+
+def fps_local(paths):
+    if not paths:
+        return {}
+    return json.loads(run([sys.executable, '-c', FP_PY, *paths], check=False).stdout or '{}')
+
+
+def fps_box(paths):
+    if not paths:
+        return {}
+    r = ssh(f'python3 -c {q(FP_PY)} ' + ' '.join(q(p) for p in paths), check=False)
+    try:
+        return json.loads(r.stdout or '{}')
+    except ValueError:
+        return {}
+
+
+def rec_path(tab_id):
+    return os.path.join(STATE, 'synced', tab_id + '.json')
+
+
+def load_rec(tab_id):
+    try:
+        return json.load(open(rec_path(tab_id)))
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_rec(tab_id, rec):
+    os.makedirs(os.path.dirname(rec_path(tab_id)), exist_ok=True)
+    tmp = rec_path(tab_id) + '.tmp'
+    json.dump(rec, open(tmp, 'w'), indent=1)
+    os.replace(tmp, rec_path(tab_id))
+
+
+def box_ignored_batch(prep_lines, paths):
+    """Run box-side setup lines, then list each path's git-ignored files, in ONE ssh call."""
+    script = '\n'.join(prep_lines + [f'echo "@@TREE {p}"; (cd {q(p)} 2>/dev/null && {IGNORED}) | tr "\\0" "\\n"'
+                                     for p in paths])
+    out = ssh(script, check=False).stdout
+    ignored, cur = {}, None
+    for line in out.split('\n'):
+        if line.startswith('@@TREE '):
+            cur = line[7:]
+            ignored[cur] = []
+        elif cur and line:
+            ignored[cur].append(line)
+    return ignored
+
+
+def tree_excludes_with(path, lay, box_ignored):
+    """Ignored files on EITHER machine + build dirs + nested trees (excluded = never copied or deleted)."""
+    raw = run(['sh', '-c', IGNORED], cwd=path, check=False).stdout if os.path.isdir(path) else ''
+    pats = {'/' + p for p in raw.split('\0') if p} | {'/' + p for p in box_ignored if p}
+    pats = sorted(pats) + ALWAYS_EXCLUDE + BUILD_DIRS
+    for other in layout_paths(lay):
+        if other != path and inside(other, path):
+            pats.append('/' + os.path.relpath(other, path) + '/')
+    return write_excludes(f'{path}', pats)
+
+
+def repo_up(r, lay, rec):
+    """Make the box's copy of one repo match the Mac: history via git, working files via rsync,
+    and only for trees that changed on either side since their last recorded copy."""
+    main = r['main']
+    t0 = time.time()
+    has = ssh(f'[ -d {q(main)}/.git ] && echo yes || true').stdout.strip() == 'yes'
+    if not has and r['origin']:
+        log(f'  cloning {os.path.basename(main)} on {HOST} from its git host')
+        c = ssh(f'mkdir -p {q(os.path.dirname(main))} && git clone -q --no-checkout {q(r["origin"])} {q(main)}', check=False)
+        has = c.returncode == 0
+        if not has:
+            log(f'  {HOST} cannot clone {r["origin"]} ({c.stderr.strip()[:120]}); copying its history instead')
+    if not has:                                       # no git host access: carry .git as files (slow, once)
+        ssh(f'mkdir -p {q(main)}')
+        run(['rsync', '-a', '--partial', '-e', SSH_CMD, '--delete', f'{main}/.git/', f'{HOST}:{main}/.git/'], net=True)
+    else:
+        ssh(f'git -C {q(main)} config receive.denyCurrentBranch ignore; '
+            f'git -C {q(main)} fetch -q origin 2>/dev/null; true', check=False)
+    # Only objects the box lacks travel. Snapshot refs ride along; --no-verify: our hooks are not for this.
+    run(['git', '-C', main, 'push', '-q', '--no-verify', '--force', f'{HOST}:{main}',
+         'refs/heads/*:refs/heads/*', 'refs/handoff/*:refs/handoff/*'], net=True)
+    paths = [tr['path'] for tr in r['trees']]
+    mac, box = fps_local(paths), fps_box(paths)
+    todo = []
+    for tr in r['trees']:
+        p = tr['path']
+        last = rec.get(p) or {}
+        if mac.get(p) and box.get(p) and last.get('mac') == mac[p] and last.get('box') == box[p]:
+            tick_tree(p, 'unchanged')
+        else:
+            todo.append(tr)
+    prep = []
+    for tr in todo:
+        p, hd = tr['path'], tr['head']
+        env = f'B={q(hd.get("branch", ""))} S={q(hd.get("sha", ""))}'
+        if p == main:
+            prep.append(f'(cd {q(p)} && {env} && {SET_HEAD})')
+        else:
+            prep.append(f'if [ -e {q(p)}/.git ]; then (cd {q(p)} && {env} && {SET_HEAD}); else '
+                        f'mkdir -p {q(os.path.dirname(p))} && git -C {q(main)} worktree prune && '
+                        + (f'git -C {q(main)} worktree add -q --force {q(p)} {q(hd["branch"])}' if hd.get('branch')
+                           else f'git -C {q(main)} worktree add -q --force --detach {q(p)} {q(hd.get("sha", "HEAD"))}')
+                        + '; fi')
+    ignored = box_ignored_batch(prep, [tr['path'] for tr in todo]) if todo else {}
+    for tr in todo:
+        p = tr['path']
+        rsync_tree(p, f'{HOST}:{p}', tree_excludes_with(p, lay, ignored.get(p, [])))
+        rec[p] = {'mac': mac.get(p), 'box': None}      # box side filled in below; a crash here re-copies next time
+        tick_tree(p)
+    after = fps_box([tr['path'] for tr in todo])
+    for tr in todo:
+        rec[tr['path']]['box'] = after.get(tr['path'])
+    r['heads_out'] = box_heads(main)
+    log(f'  up   {os.path.basename(main)}: {len(todo)} of {len(r["trees"])} tree(s) copied  ({time.time() - t0:.0f}s)')
+
+
+def repo_down(r, lay, rec):
+    """Bring back what changed on the box: only branches it moved, then only trees that changed."""
+    main = r['main']
+    t0 = time.time()
+    now = box_heads(main)
+    before = r.get('heads_out') or {}
+    moved = [ref for ref, sha in now.items() if before.get(ref) != sha]
+    specs = [f'+{ref}:{ref}' for ref in moved] + ['+refs/handoff/*:refs/handoff/*']
+    run(['git', '-C', main, 'fetch', '-q', '--update-head-ok', f'{HOST}:{main}', *specs], net=True)
+    known = {tr['path'] for tr in r['trees']}
+    wt = ssh(f'git -C {q(main)} worktree list --porcelain 2>/dev/null; true').stdout
+    for block in wt.strip().split('\n\n'):
+        lines = dict((l.split(' ', 1) + [''])[:2] for l in block.split('\n') if l)
+        p = lines.get('worktree')
+        if p and p not in known and lay['root'] and inside(p, lay['root']):
+            r['trees'].append({'path': p, 'head': {}})          # made on the box overnight
+            log(f'  new worktree from the box: {p}')
+    paths = [tr['path'] for tr in r['trees']]
+    box = fps_box(paths)
+    todo = [p for p in paths if not (box.get(p) and (rec.get(p) or {}).get('box') == box[p])]
+    for p in paths:
+        if p not in todo:
+            tick_tree(p, 'unchanged')
+    heads = {}
+    if todo:
+        out = ssh('\n'.join(f'echo "@@HEAD {p} $(git -C {q(p)} symbolic-ref -q --short HEAD 2>/dev/null || '
+                            f'git -C {q(p)} rev-parse HEAD 2>/dev/null)"' for p in todo), check=False).stdout
+        for line in out.split('\n'):
+            if line.startswith('@@HEAD '):
+                pth, _, hd = line[7:].rpartition(' ')
+                heads[pth] = hd.strip()
+    ignored = box_ignored_batch([], todo) if todo else {}
+    for p in todo:
+        hd = heads.get(p, '')
+        if not hd:
+            continue
+        is_sha = bool(re.fullmatch(r'[0-9a-f]{40}', hd))
+        if p != main and not os.path.exists(os.path.join(p, '.git')):
+            git(main, 'worktree', 'prune', check=False)
+            git(main, 'worktree', 'add', '-q', '--force', *(['--detach', p, hd] if is_sha else [p, hd]))
+        if is_sha:
+            git(p, 'update-ref', '--no-deref', 'HEAD', hd)
+        else:
+            git(p, 'symbolic-ref', 'HEAD', f'refs/heads/{hd}')
+        rsync_tree(f'{HOST}:{p}', p, tree_excludes_with(p, lay, ignored.get(p, [])))
+        git(p, 'reset', '-q', check=False)                      # index follows HEAD; working files as on the box
+        rec[p] = {'mac': None, 'box': box.get(p)}
+        tick_tree(p)
+    mac = fps_local(todo)
+    for p in todo:
+        if p in rec:
+            rec[p]['mac'] = mac.get(p)
+    log(f'  down {os.path.basename(main)}: {len(moved)} branch(es) moved, {len(todo)} of {len(paths)} tree(s) copied  '
+        f'({time.time() - t0:.0f}s)')
+
+
+def plain_up(lay):
+    root = lay['plain_root']
+    if root:
+        ssh(f'mkdir -p {q(root)}')
+        rsync_tree(root, f'{HOST}:{root}', plain_excludes(lay), plain=True)
+        tick_tree(root)
+
+
+def plain_down(lay):
+    root = lay['plain_root']
+    if root:
+        rsync_tree(f'{HOST}:{root}', root, plain_excludes(lay), plain=True)
+        tick_tree(root)
+
+
+def plain_fingerprint(lay):
+    root = lay['plain_root']
+    if not root:
+        return ''
+    skip = {d.rstrip('/') for d in BUILD_DIRS} | {'.git', '.nodeterm'}
+    trees = set(layout_paths(lay)) - {root}
+    h = hashlib.sha256()
+    for cur, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in skip and os.path.join(cur, d) not in trees)
+        for name in sorted(files):
+            if name == '.DS_Store':
+                continue
+            try:
+                s = os.stat(os.path.join(cur, name))
+            except OSError:
+                continue
+            ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+            if s.st_size <= 20 * 1024 * 1024 and (ext in TEXT_EXT or name in TEXT_NAMES or name.startswith('.env')):
+                h.update(f'{os.path.relpath(os.path.join(cur, name), root)} {s.st_size} {int(s.st_mtime)}\n'.encode())
+    return h.hexdigest()
+
+
+def layout_fingerprints(lay, v=FP_V):
+    fp = {tr['path']: fingerprint(tr['path'], v) for r in lay['repos'] for tr in r['trees']}
+    if lay['plain_root']:
+        fp[lay['plain_root']] = plain_fingerprint(lay)
+    return fp
+
+
+def transcript_paths(sid):
+    return glob.glob(os.path.join(HOME, '.claude', 'projects', '*', sid + '.jsonl'))
+
+
+def push_transcripts(agents):
+    for a in agents:
+        if not a['sid']:
+            continue
+        for p in transcript_paths(a['sid']):
+            d = os.path.dirname(p)
+            rel = os.path.relpath(d, HOME)
+            ssh(f'mkdir -p ~/{q(rel)}')
+            items = [p] + ([p[:-6]] if os.path.isdir(p[:-6]) else [])
+            run(['rsync', '-a', '--partial', '-e', SSH_CMD, *items, f'{HOST}:{rel}/'], net=True)
+
+
+def pull_transcripts(sids):
+    for sid in sids:
+        r = ssh(f'ls ~/.claude/projects/*/{q(sid)}.jsonl 2>/dev/null || true')
+        for p in r.stdout.split():
+            rel = '.claude/' + p.split('/.claude/', 1)[1]      # path under the home folder, same on both sides
+            ldir = os.path.join(HOME, os.path.dirname(rel))
+            os.makedirs(ldir, exist_ok=True)
+            run(['rsync', '-a', '--partial', '-e', SSH_CMD, f'{HOST}:{rel}', ldir + '/'], net=True)
+            run(['rsync', '-a', '--partial', '-e', SSH_CMD, f'{HOST}:{rel[:-6]}', ldir + '/'], check=False, net=True)
+
+
+
+
+
+
+# ---------- state ----------
+
+def state_path(tab_id):
+    return os.path.join(STATE, 'tabs', tab_id + '.json')
+
+
+def load_state(tab_id):
+    try:
+        return json.load(open(state_path(tab_id)))
+    except FileNotFoundError:
+        return {'where': 'mac'}
+
+
+def save_state(tab_id, st):
+    os.makedirs(os.path.dirname(state_path(tab_id)), exist_ok=True)
+    tmp = state_path(tab_id) + '.tmp'
+    json.dump(st, open(tmp, 'w'), indent=2)
+    os.replace(tmp, state_path(tab_id))
+    blob = json.dumps(st)
+    ssh(f'mkdir -p ~/.cloud-handoff/tabs && cat > ~/.cloud-handoff/tabs/{q(tab_id)}.json <<"EOF_HANDOFF"\n{blob}\nEOF_HANDOFF',
+        check=False)
+
+
+def other_tabs_out():
+    out = {}
+    for f in glob.glob(os.path.join(STATE, 'tabs', '*.json')):
+        st = json.load(open(f))
+        if st.get('where') == HOST:
+            for folder in st.get('folders', []):
+                out[folder['path']] = st.get('tab', {}).get('name', '?')
+    return out
+
+
+# ---------- checks ----------
+
+BOX_DIRS = ("for s in $(tmux -L " + RSOCK + " ls -F '#{session_name}' 2>/dev/null); do "
+            "tmux -L " + RSOCK + " list-panes -s -t \"=$s\" -F \"#{session_name}\t#{pane_current_path}\" 2>/dev/null; done | "
+            "while IFS=$(printf '\\t') read -r s c; do "
+            "g=$(cd \"$c\" 2>/dev/null && cd \"$(git rev-parse --git-common-dir 2>/dev/null)\" 2>/dev/null && pwd -P); "
+            "printf '%s\\t%s\\t%s\\n' \"$s\" \"$c\" \"${g%/.git}\"; done; "
+            "echo @@END")
+
+
+def box_conflicts(folders, repos=()):
+    """Folders the box is working in right now: an agent's session sits inside one (or holds it).
+
+    Pushing such a folder to the box (a background sync, or a move of another tab) rsyncs with
+    --delete over files only the box has: worktrees and work its stations made there. That wiped a
+    tab's stations three times in one evening. Fails closed: if the box cannot be asked, every
+    folder counts as in use. `repos` are main checkouts whose .git a copy would mirror: a box agent in
+    any worktree of one of them (wherever that worktree sits) also blocks."""
+    r = ssh(BOX_DIRS, check=False)
+    if r.returncode != 0 or '@@END' not in r.stdout:
+        return [(f, '?', f'could not ask {HOST} which folders its agents use') for f in folders]
+    out = []
+    for line in r.stdout.split('\n'):
+        parts = line.split('\t')
+        if len(parts) < 2 or not parts[1]:
+            continue
+        sess, cwd, main = parts[0], parts[1], (parts[2] if len(parts) > 2 else '')
+        for f in folders:
+            if inside(cwd, f) or inside(f, cwd) or (main and inside(main, f)):
+                out.append((f, sess, cwd))
+        if main and main in repos:
+            out.append((main, sess, cwd))
+    return out
+
+def inside(path, folder):
+    return path == folder or path.startswith(folder.rstrip('/') + '/')
+
+
+def checks(t, agents, folders):
+    problems = []
+    mine = {a['node'] for a in agents}
+    for d in local_registry():
+        tm = (d.get('tmux') or '').split(':')[0]
+        node = tm[3:] if tm.startswith('nt-') else None
+        if node in mine:
+            continue
+        for f in folders:
+            if inside(d.get('cwd', ''), f):
+                problems.append(f"another Claude session (pid {d['pid']}, {d.get('name') or tm or 'outside nodeterm'}) "
+                                f"works in {f}; close it or move its tab too")
+    taken = other_tabs_out()
+    for f in folders:
+        if f in taken:
+            problems.append(f'{f} is already on {HOST} with tab {taken[f]}')
+    free = ssh("awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo")
+    avail = int(free.stdout.strip() or 0)
+    running = len(remote_registry())
+    need = (len(agents)) * MB_PER_AGENT + MB_HEADROOM
+    if avail < need:
+        problems.append(f'{HOST} has {avail} MB free ({running} agents already running); '
+                        f'{len(agents)} more agents need about {need} MB')
+    return problems, avail
+
+
+TRUST_PY = r'''
+import json, os, sys
+p = os.path.expanduser("~/.claude.json")
+d = json.load(open(p)) if os.path.exists(p) else {}
+for f in sys.argv[1:]:
+    d.setdefault("projects", {}).setdefault(f, {})["hasTrustDialogAccepted"] = True
+t = p + ".handoff-tmp"
+json.dump(d, open(t, "w"), indent=2)
+os.replace(t, p)
+'''
+
+
+def trust_remote(paths):
+    """Claude asks 'do you trust this folder?' the first time; nobody is there to answer overnight."""
+    ssh(f"python3 -c {q(TRUST_PY)} {' '.join(q(p) for p in sorted(paths))}")
+
+
+def wait_idle(get_agents, where):
+    """Every agent idle on two looks in a row, 3 s apart. Anything but 'idle' counts as busy."""
+    last_note, calm = 0, 0
+    while True:
+        agents = get_agents()
+        busy = [a for a in agents if a['status'] not in ('idle', 'stopped')]
+        if not busy:
+            calm += 1
+            if calm >= 2:
+                return agents
+            time.sleep(3)
+            continue
+        calm = 0
+        if time.time() - last_note > 30:
+            log(f"waiting for {len(busy)} agent(s) on {where} to finish their reply: "
+                + ', '.join(a['title'] for a in busy))
+            last_note = time.time()
+        time.sleep(5)
+
+
+def keep_awake():
+    try:
+        subprocess.Popen(['caffeinate', '-ims', '-w', str(os.getpid())])
+    except FileNotFoundError:
+        pass
+
+
+def stop_pid_local(pid):
+    try:
+        os.kill(int(pid), 15)
+    except ProcessLookupError:
+        return
+    for _ in range(40):
+        try:
+            os.kill(int(pid), 0)
+            time.sleep(0.25)
+        except ProcessLookupError:
+            return
+    # An idle Claude can ignore SIGTERM (seen on the box, 2026-12-09). Its conversation is already
+    # on disk, so force it rather than abort a move halfway through.
+    log(f'  Claude pid {pid} ignored SIGTERM for 10 s; killing it')
+    try:
+        os.kill(int(pid), 9)
+    except ProcessLookupError:
+        return
+    for _ in range(20):
+        try:
+            os.kill(int(pid), 0)
+            time.sleep(0.25)
+        except ProcessLookupError:
+            return
+    die(f'Claude pid {pid} did not exit even after SIGKILL')
+
+
+# Stop one agent on the box: SIGTERM, then close its tmux session (SIGHUP, which an idle Claude
+# that ignores SIGTERM does obey), then SIGKILL. Exit 0 once the pid is gone; 1 only if even
+# SIGKILL failed. The session is always closed.
+STOP_REMOTE = r'''
+P={pid}; S={sess}
+gone() {{ ! kill -0 "$P" 2>/dev/null; }}
+wait_gone() {{ for i in $(seq "$1"); do gone && return 0; sleep 0.25; done; return 1; }}
+end() {{ tmux -L {sock} kill-session -t "=$S" 2>/dev/null; exit "$1"; }}
+[ -z "$P" ] && end 0
+kill "$P" 2>/dev/null; wait_gone 40 && end 0
+echo "pid $P ignored SIGTERM; closing its session" >&2
+tmux -L {sock} kill-session -t "=$S" 2>/dev/null; wait_gone 20 && end 0
+echo "pid $P ignored SIGHUP; SIGKILL" >&2
+kill -9 "$P" 2>/dev/null; wait_gone 20 && end 0
+end 1
+'''
+
+
+def stop_agent_remote(a):
+    r = ssh(STOP_REMOTE.format(pid=int(a['pid']) if a.get('pid') else '', sess=q('ho-' + a['node']), sock=RSOCK),
+            check=False)
+    for line in (r.stderr or '').strip().splitlines():
+        log(f"  {a.get('title') or a['node']}: {line}")
+    if r.returncode != 0:
+        die(f"could not stop {a.get('title') or a['node']} (pid {a.get('pid')}) on {HOST}: {(r.stderr or '').strip()[-300:]}")
+
+
+def pane_command(node):
+    r = run(['tmux', '-L', LSOCK, 'display', '-p', '-t', f'nt-{node}', '#{pane_current_command}'], check=False)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def attach_loop_running(node):
+    """Is the reconnect loop (attach.sh) still running in this node's pane? On macOS /bin/sh is bash,
+    so the pane's command name cannot tell the loop from the user's shell; the tty's processes can."""
+    tty = run(['tmux', '-L', LSOCK, 'display', '-p', '-t', f'nt-{node}', '#{pane_tty}'], check=False).stdout.strip()
+    if not tty:
+        return False
+    ps = run(['ps', '-t', tty.replace('/dev/', ''), '-o', 'args='], check=False).stdout
+    return 'cloud-handoff/attach.sh' in ps
+
+
+def type_in_pane(node, text):
+    run(['tmux', '-L', LSOCK, 'send-keys', '-t', f'nt-{node}', '-l', text], check=False)
+    run(['tmux', '-L', LSOCK, 'send-keys', '-t', f'nt-{node}', 'Enter'], check=False)
+
+
+SHELLS = {'fish', 'zsh', 'bash', 'sh', '-fish', '-zsh', '-bash'}
+# The user's own interactive shells: NOT `sh`, because the reconnect loop below runs as `sh` while it
+# waits between attempts, and typing the resume line into it would be swallowed by the next ssh.
+LOGIN_SHELLS = {'fish', 'zsh', 'bash', '-fish', '-zsh', '-bash'}
+
+ATTACH_SH = r"""#!/bin/sh
+# cloud-handoff: show a handed-off agent's box session in its canvas node, and come back by itself
+# after the Mac sleeps or the network drops. Stops when the session on the box has ended (bring-back,
+# a closed station) or when you detach on purpose.
+node="$1"; host="${HANDOFF_HOST:-$default_host}"
+while :; do
+  ssh -t -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o ConnectTimeout=10 "$host" \
+      "tmux -L handoff attach -t '=ho-$node'"
+  rc=$?
+  [ "$rc" -eq 255 ] || exit 0          # anything but a connection failure: the session ended or you detached
+  printf '\r\n[connection to %s lost; reconnecting in 5 s - Ctrl-C to stop]\r\n' "$host"
+  sleep 5
+done
+"""
+
+
+def attach_sh():
+    # The pane runs this without nodeterm's env, so the host is written into the file itself.
+    return ATTACH_SH.replace('\nnode="$1"', f'\ndefault_host={q(HOST)}\nnode="$1"', 1)
+
+
+def attach_line(node):
+    p = os.path.join(STATE, 'attach.sh')
+    text = attach_sh()
+    if not os.path.exists(p) or open(p).read() != text:
+        os.makedirs(STATE, exist_ok=True)
+        open(p, 'w').write(text)
+    return f'sh ~/.cloud-handoff/attach.sh {node}'
+
+
+# ---------- verbs ----------
+
+def cmd_status(_):
+    reg = local_registry()
+    for t in tabs():
+        if not t['file'] or not os.path.exists(t['file']):
+            continue
+        agents = tab_agents(t, reg)
+        st = load_state(t['id'])
+        if not agents and st.get('where') != HOST:
+            continue
+        where = st.get('where', 'mac')
+        print(f"{t['name']:<28} {len(agents)} Claude agent(s)   on {where}"
+              + (f"  since {st.get('at')}" if where != 'mac' else ''))
+        if where == HOST:
+            rreg = remote_registry()
+            for a in st.get('agents', []):
+                d = by_tmux(rreg, 'ho-' + a['node'])
+                print(f"    {a['title'][:40]:<40} {(d or {}).get('status', 'stopped')}")
+        else:
+            for a in agents:
+                print(f"    {a['title'][:40]:<40} {a['status']}")
+
+
+def prepare(args):
+    t = find_tab(args.tab)
+    st = load_state(t['id'])
+    agents = tab_agents(t)
+    if not agents:
+        die(f"tab {t['name']} has no Claude nodes")
+    extra = getattr(args, 'folder', None) or st.get('extra_folders', [])
+    lay = workspace(t, agents, extra)
+    return t, st, agents, lay, extra
+
+
+def last_sync_path():
+    return os.path.join(STATE, 'last-sync.json')
+
+
+def last_sync(tab_id):
+    try:
+        return json.load(open(last_sync_path())).get(tab_id)
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def note_sync(tab_id):
+    try:
+        d = json.load(open(last_sync_path()))
+    except (FileNotFoundError, ValueError):
+        d = {}
+    d[tab_id] = time.strftime('%Y-%m-%dT%H:%M:%S')
+    json.dump(d, open(last_sync_path(), 'w'))
+
+
+def cmd_where(args):
+    """Cheap, local only: where a tab is. The Cloud button polls this."""
+    t = find_tab(args.tab)
+    st = load_state(t['id'])
+    print(json.dumps({'tab': {'id': t['id'], 'name': t['name']}, 'where': st.get('where', 'mac'),
+                      'at': st.get('at'), 'agents': len(st.get('agents') or []),
+                      'warm': t['id'] in config().get('warm', [])}))
+
+
+BOX_OVERVIEW = ("if [ -f ~/cloud-handoff/overseer.py ]; then echo READY; else echo NOT-SET-UP; fi; "
+                "tr -d '\\n' 2>/dev/null < ~/.cloud-handoff/overseer-config.json; echo; "
+                "cat ~/.cloud-handoff/overseer.json 2>/dev/null || echo {}")
+
+
+def box_overview():
+    """The overseer's state and whether the box is set up at all, in one round trip."""
+    r = run(['ssh', *CM, HOST, BOX_OVERVIEW], check=False)
+    if r.returncode != 0:
+        why = (r.stderr or '').strip().splitlines()[-1:] or [f'exit {r.returncode}']
+        return {}, {'state': 'unreachable', 'problem': f'Cannot reach {HOST} over SSH ({why[0][:160]}).'}
+    first, _, rest = r.stdout.partition('\n')
+    if first.strip() != 'READY':
+        return {}, {'state': 'not-set-up',
+                    'problem': f'{HOST} is not set up for hand-offs yet. Press "Set up box" to install it.'}
+    cfg_line, _, ov_text = rest.partition('\n')
+    try:
+        cfg = json.loads(cfg_line or '{}')
+    except ValueError:
+        cfg = {}
+    try:
+        ov = json.loads(ov_text or '{}')
+    except ValueError:
+        ov = {}
+    return ov, {'state': 'ready', 'site': cfg.get('site_url') or None}
+
+
+def plan_data(t):
+    """Everything the Cloud popover shows, for a tab on either side. Never dies on a problem."""
+    st = load_state(t['id'])
+    where = st.get('where', 'mac')
+    out = {'tab': {'id': t['id'], 'name': t['name']}, 'where': where, 'at': st.get('at'), 'host': HOST,
+           'warm': t['id'] in config().get('warm', []), 'last_sync': last_sync(t['id']),
+           'agents': [], 'folders': [], 'problems': [], 'free_mb': None, 'queued': 0, 'site': None, 'box': 'ready'}
+    ov, box = box_overview()
+    out['box'] = box['state']
+    out['site'] = box.get('site')
+    if box['state'] != 'ready':
+        out['problems'].append(box['problem'])
+        if where == 'mac':
+            out['agents'] = [{'node': a['node'], 'title': a['title'], 'status': a['status'], 'queued': 0}
+                             for a in tab_agents(t)]
+            return out                         # checks() would only fail the same way, slower
+    queues = ov.get('queues', {})
+    if where == HOST:
+        reg = remote_registry()
+        try:                                     # the box's record also holds stations opened there
+            boxed = json.loads(ssh(f'cat ~/.cloud-handoff/tabs/{q(t["id"])}.json 2>/dev/null || echo null',
+                                   check=False).stdout or 'null') or {}
+        except ValueError:
+            boxed = {}
+        try:
+            proj_nodes = {n['id']: n for n in json.load(open(t['file'])).get('nodes', [])}
+        except (OSError, ValueError):
+            proj_nodes = {}
+        k = 0
+        for a in boxed.get('agents') or st.get('agents', []):
+            d = by_tmux(reg, 'ho-' + a['node'])
+            spec = node_spec(t, st, a, proj_nodes, k)
+            k += 0 if a['node'] in proj_nodes else 1
+            reopen = {'id': a['node'], 'title': a['title'], 'position': spec['position'], 'size': spec['size'],
+                      'color': spec['color'], 'cwd': a['cwd'], 'command': attach_line(a['node'])}
+            rt = ov.get('agents', {}).get(a['node'], {})
+            g = rt.get('git') or {}
+            out['agents'].append({'node': a['node'], 'title': a['title'],
+                                  'status': rt.get('status') or (d or {}).get('status', 'stopped'),
+                                  'summary': rt.get('summary'), 'commits': len(g.get('commits') or []),
+                                  'files': g.get('files', 0), 'queued': len(queues.get(a['node']) or []),
+                                  'station': bool(a.get('born_on_box')), 'model': a.get('model'),
+                                  'closed': bool(a.get('closed')), 'reopen': reopen,
+                                  'canvas': (st.get('canvas') or {}).get(a['node']),
+                                  'attached': attach_loop_running(pane_of(st, a['node']))})
+        out['folders'] = [f['path'] for f in st.get('folders', [])]
+        lay = st.get('layout') or {}
+        out['repos'] = [{'name': os.path.basename(r['main']), 'trees': len(r['trees']),
+                         'cloned': bool(r.get('origin'))} for r in lay.get('repos', [])]
+    else:
+        agents = tab_agents(t)
+        if not agents:
+            out['problems'].append('This tab has no Claude agents to move.')
+        for a in agents:
+            out['agents'].append({'node': a['node'], 'title': a['title'], 'status': a['status'],
+                                  'queued': len(queues.get(a['node']) or [])})
+        if agents:
+            lay = workspace(t, agents, st.get('extra_folders', []))
+            out['folders'] = layout_paths(lay)
+            out['repos'] = [{'name': os.path.basename(r['main']), 'trees': len(r['trees']),
+                             'cloned': bool(r['origin'])} for r in lay['repos']]
+            more, avail = checks(t, agents, layout_paths(lay))
+            out['problems'] += more
+            out['free_mb'] = avail
+    out['queued'] = sum(a.get('queued', 0) for a in out['agents'])
+    return out
+
+
+def cmd_plan(args):
+    if args.json:
+        print(json.dumps(plan_data(find_tab(args.tab))))
+        return
+    t, st, agents, lay, _ = prepare(args)
+    print(f"Tab {t['name']} ({t['id']}) is on {st.get('where', 'mac')}")
+    for a in agents:
+        print(f"  agent  {a['title'][:40]:<40} {a['status']:<8} {a['sid']}  {a['cwd']}")
+    for r in lay['repos']:
+        how = f"cloned on {HOST} from {r['origin']}" if r['origin'] else 'no remote: history copied as files'
+        print(f"  repo   {r['main']}  ({how})")
+        for tr in r['trees']:
+            print(f"         tree {tr['path']}  @ {tr['head'].get('branch') or tr['head'].get('sha', '')[:9]}")
+    if lay['plain_root']:
+        print(f"  plain  {lay['plain_root']}  (text files only: notes, briefs, trackers; media, builds and repos stay here)")
+    folders = layout_paths(lay)
+    problems, avail = checks(t, agents, folders)
+    print(f'  {HOST}: {avail} MB free')
+    print('  checks: ' + ('ok' if not problems else '\n    - ' + '\n    - '.join(problems)))
+
+
+def cmd_sync(args):
+    t, st, agents, lay, _ = prepare(args)
+    if st.get('where') == HOST:
+        die(f"tab {t['name']} is already on {HOST}; nothing to warm up")
+    busy = box_conflicts(layout_paths(lay), {r['main'] for r in lay['repos']})
+    if busy:
+        die('\n  '.join([f"not syncing tab {t['name']}: {HOST} has agents working in its folders, "
+                          f"and the copy would delete their work:"]
+                         + sorted({f"{f}  ({s}: {c})" for f, s, c in busy})))
+    log(f"warming {HOST} for tab {t['name']}")
+    rec = load_rec(t['id'])
+    start_progress(lay)
+    for r in lay['repos']:
+        repo_up(r, lay, rec)
+        save_rec(t['id'], rec)
+    plain_up(lay)
+    push_transcripts(agents)
+    refresh_deps([tr['path'] for r in lay['repos'] for tr in r['trees']])
+    note_sync(t['id'])
+    log('done')
+
+
+# ---------- dependency refresh on the box ----------
+
+DEPS_SH = r'''
+f="$1"; want="$2"; cd "$f" 2>/dev/null || exit 0
+export PATH="$HOME/.local/bin:$HOME/flutter/bin:$HOME/fvm/default/bin:$PATH"
+marks="$HOME/.cloud-handoff/deps/$(printf %s "$f" | sha1sum | cut -c1-16)"; mkdir -p "$marks"
+git ls-files 2>/dev/null | grep -E '(^|/)(pubspec\.yaml|package-lock\.json)$' | while read -r m; do
+  d=$(dirname "$m"); base=$(basename "$m")
+  case "$base" in pubspec.yaml) kind=pub; lock="$d/pubspec.lock";; *) kind=npm; lock="$m";; esac
+  case " $want " in *" $kind "*) ;; *) continue;; esac
+  h=$( { cat "$m" "$lock" 2>/dev/null; } | sha1sum | cut -c1-40); key=$(printf %s "$d-$kind" | tr / _)
+  [ "$(cat "$marks/$key" 2>/dev/null)" = "$h" ] && continue
+  if [ $kind = pub ]; then
+    if grep -qE '^\s+sdk:\s*flutter' "$d/pubspec.yaml" && command -v flutter >/dev/null; then tool="flutter pub get"
+    elif ! grep -qE '^\s+sdk:\s*flutter' "$d/pubspec.yaml" && command -v dart >/dev/null; then tool="dart pub get"
+    else echo "skip $d: no Flutter/Dart SDK on this box"; continue; fi
+  else
+    command -v npm >/dev/null || { echo "skip $d: no npm"; continue; }; tool="npm ci --ignore-scripts --no-audit --no-fund"
+  fi
+  if (cd "$d" && timeout 600 $tool >/dev/null 2>&1); then echo "ok   $d: $tool"; echo "$h" > "$marks/$key"
+  else echo "FAIL $d: $tool"; fi
+done
+'''
+
+
+def config():
+    try:
+        return json.load(open(os.path.join(STATE, 'config.json')))
+    except FileNotFoundError:
+        return {}
+
+
+def save_config(c):
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(c, open(os.path.join(STATE, 'config.json'), 'w'), indent=2)
+
+
+def refresh_deps(folders):
+    """Re-fetch packages on the box when a pubspec or lockfile changed. `pub` by default; add `npm` in config."""
+    want = ' '.join(config().get('deps', ['pub']))
+    skipped = {}
+    for f in folders:
+        out = ssh(f'bash -s -- {q(f)} {q(want)} <<"EOF_DEPS"\n{DEPS_SH}\nEOF_DEPS', check=False).stdout.strip()
+        for line in out.splitlines():
+            if line.startswith('skip '):
+                reason = line.split(': ', 1)[-1]
+                skipped[reason] = skipped.get(reason, 0) + 1
+            else:
+                log('  deps ' + line)
+    for reason, n in skipped.items():
+        log(f'  deps: {n} package(s) not refreshed ({reason})')
+
+
+# ---------- background sync ----------
+# A loop in its own tmux server. launchd jobs are kept out of ~/Documents by macOS privacy
+# protection; a tmux started from a nodeterm shell inherits nodeterm's access instead.
+
+WSOCK = 'handoff-warm'
+
+
+def warm_running():
+    return run(['tmux', '-L', WSOCK, 'has-session', '-t', '=warm'], check=False).returncode == 0
+
+
+def ensure_warm_loop(every_min=None):
+    c = config()
+    every = every_min or c.get('warm_every', 20)
+    if not c.get('warm'):
+        if warm_running():
+            run(['tmux', '-L', WSOCK, 'kill-server'], check=False)
+            log('no warm tabs left; background sync stopped')
+        return
+    # The loop outlives this run, so it carries the settings it was started with; a changed host
+    # (or claude args) in nodeterm restarts it.
+    env = {'HANDOFF_HOST': HOST, 'HANDOFF_CLAUDE_ARGS': CLAUDE_ARGS, 'HANDOFF_MB_PER_AGENT': str(MB_PER_AGENT)}
+    if every_min or c.get('warm_env') != env:
+        c['warm_every'] = every
+        c['warm_env'] = env
+        save_config(c)
+    elif warm_running():
+        return
+    run(['tmux', '-L', WSOCK, 'kill-server'], check=False)
+    me = os.path.abspath(__file__)
+    logf = os.path.join(STATE, 'warm.log')
+    pre = ' '.join(f'{k}={q(v)}' for k, v in env.items())
+    loop = f'while :; do {pre} python3 {q(me)} warm run >> {q(logf)} 2>&1; sleep {every * 60}; done'
+    run(['tmux', '-L', WSOCK, 'new-session', '-d', '-s', 'warm', loop])
+    log(f'background sync running every {every} min (log: {logf})')
+
+
+def cmd_warm(args):
+    c = config()
+    warm = c.setdefault('warm', [])
+    if args.action in ('on', 'off'):
+        if not args.tab:
+            die('name the tab: handoff warm on <tab>')
+        t = find_tab(args.tab)
+        if args.action == 'on' and t['id'] not in warm:
+            warm.append(t['id'])
+        if args.action == 'off' and t['id'] in warm:
+            warm.remove(t['id'])
+        save_config(c)
+        log(f"background sync {'on' if t['id'] in warm else 'off'} for {t['name']}")
+        ensure_warm_loop(args.every if args.every != 20 or not warm_running() else None)
+    elif args.action == 'run':
+        for tid in list(warm):
+            t = next((x for x in tabs() if x['id'] == tid), None)
+            if not t or load_state(tid).get('where') == HOST:
+                continue
+            ns = argparse.Namespace(tab=tid, folder=None, force=False)
+            try:
+                with lock(wait=False):
+                    cmd_sync(ns)
+            except SystemExit as e:
+                log(f"warm {t['name']}: skipped ({e})")
+    else:
+        ensure_warm_loop()
+        names = [next((x['name'] for x in tabs() if x['id'] == i), i) for i in warm]
+        print('background sync: ' + (', '.join(names) if names else 'no tabs')
+              + (f"   (every {c.get('warm_every', 20)} min)" if warm_running() else ''))
+
+
+class lock:
+    """One handoff at a time (out, back, sync, and the background job never overlap)."""
+    def __init__(self, wait=True):
+        self.wait = wait
+
+    def __enter__(self):
+        import fcntl
+        os.makedirs(STATE, exist_ok=True)
+        self.fh = open(os.path.join(STATE, 'lock'), 'w')
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX | (0 if self.wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            die('another handoff is running')
+        return self
+
+    def __exit__(self, *a):
+        self.fh.close()
+
+
+def cmd_out(args):
+    t, st, agents, lay, extra = prepare(args)
+    if st.get('where') == HOST:
+        die(f"tab {t['name']} is already on {HOST}")
+    _, box = box_overview()
+    if box['state'] != 'ready':
+        die(box['problem'])
+    folders = layout_paths(lay)
+    busy = box_conflicts(folders, {r['main'] for r in lay['repos']})
+    if busy:
+        die('\n  '.join([f"refusing to hand off: {HOST} has agents working in these folders, "
+                          f"and the copy would delete their work (--force does not skip this):"]
+                         + sorted({f"{f}  ({s}: {c})" for f, s, c in busy})))
+    problems, _ = checks(t, agents, folders)
+    if problems and not args.force:
+        die('\n  '.join(['refusing to hand off:'] + problems + ['(--force skips these checks)']))
+    keep_awake()
+    trees = [tr['path'] for r in lay['repos'] for tr in r['trees']]
+    log(f"moving tab {t['name']} to {HOST}: {len(agents)} agent(s), {len(lay['repos'])} repo(s), {len(trees)} tree(s)")
+    rec = load_rec(t['id'])
+    ls = last_sync(t['id'])
+    warm_age = time.time() - time.mktime(time.strptime(ls, '%Y-%m-%dT%H:%M:%S')) if ls else None
+    if warm_age is not None and warm_age < 20 * 60:
+        log(f'step 1 of 4: skipped (background sync ran {int(warm_age // 60)} min ago)')
+    else:
+        log('step 1 of 4: copying while the agents work (only trees that changed since the last copy)')
+        start_progress(lay)
+        for r in lay['repos']:
+            repo_up(r, lay, rec)
+            save_rec(t['id'], rec)             # a dropped move continues from here next time
+        plain_up(lay)
+    log('step 2 of 4: waiting for every agent to finish its reply')
+
+    agents = wait_idle(lambda: tab_agents(t), 'the Mac')
+    CRITICAL['on'] = True
+    log('all idle; stopping them here')
+    for a in agents:
+        if a['pid']:
+            stop_pid_local(a['pid'])
+    for r in lay['repos']:                     # the agents may have moved a branch while we waited
+        for tr in r['trees']:
+            tr['head'] = tree_head(tr['path'])
+    snaps = [s for s in (snapshot(p, os.path.basename(p) + '-out') for p in trees) if s]
+    log('step 3 of 4: final copy (only what changed since step 1)')
+    start_progress(lay)
+    for r in lay['repos']:
+        repo_up(r, lay, rec)
+        save_rec(t['id'], rec)
+    plain_up(lay)
+    push_transcripts(agents)
+    refresh_deps(trees)
+    log('step 4 of 4: starting the agents on the box')
+
+    write_box_config()                         # the overseer starts stations with today's settings
+    trust_remote({a['cwd'] for a in agents} | set(folders))
+    moved = []
+    for a in agents:
+        if not a['sid']:
+            log(f"  skip {a['title']}: no Claude session id yet")
+            continue
+        sh = (f'tmux -L {RSOCK} has-session -t ={q("ho-" + a["node"])} 2>/dev/null && exit 0; '
+              f'mkdir -p {q(a["cwd"])} && tmux -L {RSOCK} new-session -d -s {q("ho-" + a["node"])} -c {q(a["cwd"])} '
+              f'-e HANDOFF_NODE={q(a["node"])} -e HANDOFF_TAB={q(t["name"])} -e NODETERM_NODE_ID={q(a["node"])} '
+              f'-x 200 -y 50 {q("bash -lc " + q("claude " + CLAUDE_ARGS + " --resume " + a["sid"]))}')
+        ssh(sh)
+        moved.append(a)
+        if pane_command(a['node']) in SHELLS:
+            type_in_pane(a['node'], attach_line(a['node']))
+        log(f"  {a['title']} continues on {HOST}")
+
+    fps = layout_fingerprints(lay)
+    try:                                       # where each node sat, so a closed one can be put back
+        nodes_out = {n['id']: {k: n.get(k) for k in ('position', 'size', 'color', 'title', 'cwd', 'group')}
+                     for n in json.load(open(t['file'])).get('nodes', []) if n['id'] in {a['node'] for a in moved}}
+    except (OSError, ValueError):
+        nodes_out = {}
+    mark_nodes_on_box(t, moved)
+    st = {'where': HOST, 'at': time.strftime('%Y-%m-%d %H:%M'), 'tab': {'id': t['id'], 'name': t['name']},
+          'agents': moved, 'extra_folders': extra, 'snapshots_out': snaps, 'layout': lay, 'nodes_out': nodes_out,
+          'folders': [{'path': f, 'fp_out': fps.get(f, '')} for f in folders], 'fp_v': FP_V}
+    save_state(t['id'], st)
+    log(f"done. Tab {t['name']} now runs on {HOST}. The Mac can sleep.")
+    log(f"watch an agent: ssh -t {HOST} tmux -L {RSOCK} attach -t ho-<node id>   ·   come back: handoff back {t['name']!r}")
+
+
+def mark_nodes_on_box(t, moved):
+    """While a tab is on the box, its moved nodes must not be Claude nodes on the Mac: if nodeterm's
+    tmux dies (a Mac reboot), it would cold-restore them and resume the same conversations HERE
+    too — two copies of each agent editing the same work. Bring-back restores agentId/sessionId."""
+    pf = t['file']
+    try:
+        proj = json.load(open(pf))
+    except (OSError, ValueError):
+        return
+    ids, changed = {a['node'] for a in moved}, False
+    for n in proj.get('nodes', []):
+        if n['id'] in ids and (n.get('agentId') or n.get('agentSessionId')):
+            n.pop('agentId', None)
+            n.pop('agentSessionId', None)
+            tags = n.get('tags') or []
+            if 'cloud' not in tags:
+                n['tags'] = tags + ['cloud']
+            changed = True
+    if changed:
+        proj['rev'] = int(proj.get('rev', 0)) + 1
+        proj['savedAt'] = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+        tmp = pf + '.handoff-tmp'
+        json.dump(proj, open(tmp, 'w'), indent=2)
+        os.replace(tmp, pf)
+
+
+def largest_size(nodes):
+    """newNodeSize 'match largest': the biggest terminal/agent node on the canvas."""
+    best = None
+    for n in nodes:
+        if n.get('kind', 'terminal') != 'terminal':
+            continue
+        sz = n.get('size') or {}
+        if sz.get('width') and sz.get('height') and (not best or sz['width'] * sz['height'] > best['width'] * best['height']):
+            best = {'width': sz['width'], 'height': sz['height']}
+    return best or {'width': 720, 'height': 460}
+
+
+def node_spec(t, st, a, proj_nodes, k=0):
+    """Where and how a tab's agent node should sit: as it was at the move, else beside its parent."""
+    saved = (st.get('nodes_out') or {}).get(a['node'])
+    if saved and saved.get('position'):
+        return {'position': saved['position'], 'size': saved.get('size') or {'width': 720, 'height': 460},
+                'color': saved.get('color') or '#5e8cf0', 'title': a['title']}
+    parent = proj_nodes.get(a.get('parent')) or (st.get('nodes_out') or {}).get(a.get('parent')) or {}
+    px, py = (parent.get('position') or {}).get('x', 0), (parent.get('position') or {}).get('y', 0)
+    pw = (parent.get('size') or {}).get('width', 900)
+    return {'position': {'x': px + pw + 60 + (k % 3) * 760, 'y': py + (k // 3) * 520},
+            'size': {'width': 720, 'height': 460}, 'color': '#5e8cf0', 'title': a['title']}
+
+
+def restore_nodes(t, st, agents):
+    """Make every live agent of the tab a proper Claude node on the canvas again:
+    a node that is missing (closed while on the box, or a station born there) is added with its
+    session id, and nodeterm resumes it; a node reopened from the Cloud popover (a plain terminal
+    running the attach) gets its agent id and session back."""
+    pf = t['file']
+    proj = json.load(open(pf))
+    nodes = proj.setdefault('nodes', [])
+    by_id = {n['id']: n for n in nodes}
+    root = t['cwd'] or ''
+    changed, k = False, 0
+    for a in agents:
+        n = by_id.get(pane_of(st, a['node']))
+        if n:
+            if n.get('agentId') != 'claude' or n.get('agentSessionId') != a['sid']:
+                n['agentId'], n['agentSessionId'] = 'claude', a['sid']
+                n.pop('initialCommand', None)
+                changed = True
+            continue
+        spec = node_spec(t, st, a, by_id, k)
+        spec['size'] = largest_size(nodes)
+        k += 1
+        rel = os.path.relpath(a['cwd'], root) if root and inside(a['cwd'], root) else a['cwd']
+        nodes.append({'id': a['node'], 'kind': 'terminal', 'position': spec['position'], 'size': spec['size'],
+                      'title': a['title'], 'titleAuto': False, 'color': spec['color'], 'group': None,
+                      'tags': ['cloud'] if a.get('born_on_box') else [], 'collapsed': False,
+                      'cwd': rel if rel.startswith('/') else './' + rel if rel != '.' else '.',
+                      'agentId': 'claude', 'agentSessionId': a['sid']})
+        log(f"  {a['title']}: its node was not on the canvas; put back, nodeterm resumes it")
+        changed = True
+    if changed:
+        proj['rev'] = int(proj.get('rev', 0)) + 1
+        proj['savedAt'] = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+        tmp = pf + '.handoff-tmp'
+        json.dump(proj, open(tmp, 'w'), indent=2)
+        os.replace(tmp, pf)
+
+
+# ---------- station worktrees outside the tab's folder ----------
+#
+# An orchestrator on the box can open stations in worktrees of a repo that is not under the tab's
+# folder (f2f-workspace's cook stations live in customization-plus/ui-tools-cook-*). repo_down only
+# knows the tab's own repos, so without this their work stayed on the box. Bring-back copies them too,
+# but never clobbers the Mac: a branch is moved only forward, a dirty or diverged Mac tree refuses
+# unless --force, and --force first keeps the Mac version (a ref for commits, a backup for files).
+
+OUTSIDE_PROBE = r'''
+for p in "$@"; do
+  if cd "$p" 2>/dev/null && g=$(git rev-parse --git-common-dir 2>/dev/null) && g=$(cd "$g" && pwd -P); then
+    b=$(git symbolic-ref -q --short HEAD 2>/dev/null); h=$(git rev-parse HEAD 2>/dev/null)
+    printf '@@WT %s\t%s\t%s\t%s\n' "$p" "${g%/.git}" "$b" "$h"
+  else
+    printf '@@WT %s\t\t\t\n' "$p"
+  fi
+done
+'''
+
+
+def outside_trees(st, lay):
+    """The box agents' working trees that lie outside everything the tab moved out."""
+    own = layout_paths(lay)
+    paths = sorted({a['cwd'] for a in st.get('agents', []) if a.get('cwd')
+                    and not (lay.get('root') and inside(a['cwd'], lay['root']))
+                    and not any(inside(a['cwd'], f) for f in own)})
+    if not paths:
+        return []
+    out = ssh(f"sh -c {q(OUTSIDE_PROBE)} sh {' '.join(q(p) for p in paths)}").stdout
+    trees = []
+    for line in out.split('\n'):
+        if line.startswith('@@WT '):
+            path, main, branch, head = (line[5:].split('\t') + ['', '', ''])[:4]
+            trees.append({'path': path, 'main': main, 'branch': branch, 'head': head})
+    return trees
+
+
+def fetch_box_head(t):
+    """The box's tip of a station tree into a holding ref on the Mac (never a branch). Returns its sha."""
+    hold = f"refs/handoff/box/{t['branch'] or 'detached-' + t['head'][:12]}"
+    if not t['branch']:
+        ssh(f"git -C {q(t['path'])} update-ref {q(hold)} {q(t['head'])}")
+        src = hold
+    else:
+        src = f"refs/heads/{t['branch']}"
+    run(['git', '-C', t['main'], 'fetch', '-q', f"{HOST}:{t['main']}", f'+{src}:{hold}'], net=True)
+    return git(t['main'], 'rev-parse', hold).stdout.strip()
+
+
+def is_ancestor(repo, a, b):
+    return git(repo, 'merge-base', '--is-ancestor', a, b, check=False).returncode == 0
+
+
+def outside_problems(trees):
+    """What bringing these trees back would overwrite on the Mac. Fetches only into holding refs."""
+    problems = []
+    for t in trees:
+        if not t['main'] or not os.path.isdir(os.path.join(t['main'], '.git')):
+            continue                                   # no repo on the Mac: left on the box, said at the end
+        new = fetch_box_head(t)
+        if t['branch']:
+            mac = git(t['main'], 'rev-parse', '-q', '--verify', f"refs/heads/{t['branch']}", check=False).stdout.strip()
+            if mac and mac != new and not is_ancestor(t['main'], mac, new):
+                problems.append(f"{t['path']}: branch {t['branch']} has Mac commits the box does not have")
+            wt = git(t['main'], 'worktree', 'list', '--porcelain').stdout
+            for block in wt.strip().split('\n\n'):
+                kv = dict((l.split(' ', 1) + [''])[:2] for l in block.split('\n') if l)
+                if kv.get('branch') == f"refs/heads/{t['branch']}" and kv.get('worktree') != t['path']:
+                    problems.append(f"{t['path']}: branch {t['branch']} is checked out on the Mac in {kv['worktree']}")
+        if os.path.exists(os.path.join(t['path'], '.git')):
+            dirty = git(t['path'], 'status', '--porcelain', '-uall', check=False).stdout.strip()
+            if dirty:
+                problems.append(f"{t['path']}: uncommitted changes on the Mac")
+    return problems
+
+
+def outside_down(trees, lay, tab_name, force):
+    """Copy the station trees back: branch forward, worktree created if missing, working files as on the box."""
+    if not force:                                      # checked again here, not only by the caller: all or nothing
+        probs = outside_problems(trees)
+        if probs:
+            die('\n  '.join(['refusing to copy station worktrees back over Mac work:'] + probs))
+    left, branch_only = [], []
+    home = os.path.expanduser('~')
+    for t in trees:
+        if not t['main'] or not os.path.isdir(os.path.join(t['main'], '.git')):
+            left.append(t['path'])
+            continue
+        new = fetch_box_head(t)
+        p = t['path']
+        box_only = not inside(p, home)                 # e.g. /home/ubuntu/...: no such place on the Mac
+        is_wt = os.path.exists(os.path.join(p, '.git'))
+        if is_wt and force and git(p, 'status', '--porcelain', '-uall', check=False).stdout.strip():
+            backup_outside(p, tab_name)                # before the branch moves, or every tree reads as dirty
+        if t['branch']:
+            ref = f"refs/heads/{t['branch']}"
+            mac = git(t['main'], 'rev-parse', '-q', '--verify', ref, check=False).stdout.strip()
+            if mac and mac != new and not is_ancestor(t['main'], mac, new):
+                if not force:
+                    die(f'{p}: branch {t["branch"]} diverged on the Mac; refusing (bring back with --force)')
+                keep = f"refs/handoff/{time.strftime('%Y%m%d-%H%M%S')}-mac-{t['branch']}"
+                git(t['main'], 'update-ref', keep, mac)
+                log(f'  the Mac\'s {t["branch"]} stays reachable as {keep}')
+            git(t['main'], 'update-ref', ref, new)
+        if box_only:                                   # the branch comes back; the folder stays where it is
+            dirty = ssh(f"git -C {q(p)} status --porcelain -uall", check=False).stdout.strip()
+            branch_only.append(f"{p} ({t['branch'] or 'detached ' + new[:12]})"
+                               + (' — has UNCOMMITTED changes, still only on the box' if dirty else ''))
+            continue
+        if is_wt:
+            if t['branch']:
+                git(p, 'symbolic-ref', 'HEAD', f"refs/heads/{t['branch']}")
+            else:
+                git(p, 'update-ref', '--no-deref', 'HEAD', new)
+        else:
+            if os.path.exists(p) and os.listdir(p):
+                if not force:
+                    die(f'{p} exists on the Mac and is not a git worktree; refusing (bring back with --force)')
+                backup_outside(p, tab_name)
+                shutil.rmtree(p)
+            git(t['main'], 'worktree', 'prune', check=False)
+            git(t['main'], 'worktree', 'add', '-q', '--force',
+                *([p, t['branch']] if t['branch'] else ['--detach', p, new]))
+        ignored = box_ignored_batch([], [p])
+        rsync_tree(f'{HOST}:{p}', p, tree_excludes_with(p, lay, ignored.get(p, [])))
+        git(p, 'reset', '-q', check=False)
+        log(f"  station worktree back: {p}" + (f" ({t['branch']})" if t['branch'] else ''))
+    for p in left:
+        log(f'  left on {HOST} (no such repo on the Mac): {p}')
+    for p in branch_only:
+        log(f'  branch back, folder left on {HOST} (box-only path): {p}')
+
+
+def cmd_back(args):
+    t = find_tab(args.tab)
+    st = load_state(t['id'])
+    if st.get('where') != HOST:
+        die(f"tab {t['name']} is not on {HOST}")
+    folders = [f['path'] for f in st['folders']]
+    lay = st.get('layout') or {'root': t['cwd'], 'repos': [], 'plain_root': None}
+    fps = layout_fingerprints(lay, st.get('fp_v', 1))
+    changed = [f['path'] for f in st['folders'] if os.path.exists(f['path']) and fps.get(f['path'], '') != f['fp_out']]
+    if changed and not args.force:
+        die('\n  '.join(['these folders changed on the Mac since the hand-off; bringing the tab back would overwrite that:']
+                        + changed + ['(--force overwrites them anyway; the Mac version is saved to ~/.cloud-handoff/backups/ first)']))
+    keep_awake()
+    backups = []
+    for f in changed:
+        backups.append(backup_outside(f, t["name"], lay))
+
+    # The box is authoritative for the agent list during a trip: stations opened there are in it.
+    try:
+        boxed = json.loads(ssh(f'cat ~/.cloud-handoff/tabs/{q(t["id"])}.json 2>/dev/null || echo null').stdout or 'null')
+        if boxed and boxed.get('agents'):
+            st['agents'] = boxed['agents']
+    except ValueError:
+        pass
+    outside = outside_trees(st, lay)
+    if outside:
+        oprob = outside_problems(outside)
+        if oprob and not args.force:
+            die('\n  '.join(['the box\'s stations worked in trees outside this tab; bringing them back would overwrite '
+                              'Mac work:'] + oprob
+                             + ['(--force overwrites them anyway; the Mac version is kept first)']))
+    live = [a for a in st['agents'] if not a.get('closed') and not (a.get('held') and not a.get('started'))]
+
+    def remote_agents():
+        reg = remote_registry()
+        out = []
+        for a in live:
+            d = by_tmux(reg, 'ho-' + a['node'])
+            out.append({**a, 'pid': (d or {}).get('pid'), 'status': (d or {}).get('status', 'stopped'),
+                        'sid': (d or {}).get('sessionId') or a['sid']})
+        return out
+
+    log(f"bringing tab {t['name']} back from {HOST}")
+    log('step 1 of 3: waiting for every agent on the box to finish its reply')
+    agents = wait_idle(remote_agents, HOST)
+    blob = json.dumps({**st, 'where': 'returning'})       # tells the overseer the stops below are expected
+    ssh(f'cat > ~/.cloud-handoff/tabs/{q(t["id"])}.json <<"EOF_HANDOFF"\n{blob}\nEOF_HANDOFF', check=False)
+    time.sleep(6)                                        # one overseer tick
+    CRITICAL['on'] = True
+    log(f'all idle; stopping them on {HOST}')
+    for a in agents:
+        stop_agent_remote(a)
+    trees = [tr['path'] for r in lay['repos'] for tr in r['trees']]
+    snaps = [s for s in (snapshot(p, os.path.basename(p) + '-back', remote=True) for p in trees) if s]
+    log('step 2 of 3: copying back (only branches and files that changed)')
+    start_progress(lay)
+    rec = load_rec(t['id'])
+    for r in lay['repos']:
+        repo_down(r, lay, rec)
+        save_rec(t['id'], rec)
+    plain_down(lay)
+    for b in backups:
+        restore_ref(b)
+    if outside:
+        log(f'  copying back {len(outside)} station worktree(s) outside the tab')
+        outside_down(outside, lay, t['name'], args.force)
+    pull_transcripts([a['sid'] for a in st['agents'] if a.get('sid')])
+
+    log('step 3 of 3: resuming the agents on the Mac')
+    try:
+        on_canvas = {n['id'] for n in json.load(open(t['file'])).get('nodes', [])}
+    except (OSError, ValueError):
+        on_canvas = set()
+    for a in st['agents']:
+        if a.get('born_on_box') and a.get('closed'):
+            log(f"  closed overnight: {a['title']} (its conversation is kept: claude --resume {a['sid']})")
+        elif a.get('born_on_box') and a.get('held') and not a.get('started'):
+            log(f"  never started (still waiting for {', '.join(a['held']['after'])}): {a['title']}")
+
+    for a in [x for x in agents if pane_of(st, x['node']) in on_canvas]:
+        pane = pane_of(st, a['node'])
+        for _ in range(80):                       # the attach loop in the pane ends with the remote session
+            if pane_command(pane) is None or (not attach_loop_running(pane) and pane_command(pane) in SHELLS):
+                break
+            time.sleep(0.25)
+        pc = pane_command(pane)
+        if pc in SHELLS and not attach_loop_running(pane):
+            type_in_pane(pane, f"claude {CLAUDE_ARGS} --resume {a['sid']}")
+            log(f"  {a['title']} continues on the Mac")
+        elif pc is None:
+            log(f"  {a['title']} resumes when you open the tab (nodeterm restarts it from its session)")
+        else:
+            log(f"  {a['title']}: its canvas pane is busy ({pc}); resume by hand: claude --resume {a['sid']}")
+    restore_nodes(t, st, agents)
+    save_state(t['id'], {'where': 'mac', 'at': time.strftime('%Y-%m-%d %H:%M'), 'tab': st['tab'],
+                         'extra_folders': st.get('extra_folders', []), 'last_trip': {
+                             'out': st.get('at'), 'snapshots_out': st.get('snapshots_out', []), 'snapshots_back': snaps}})
+    log(f"done. Tab {t['name']} is back on the Mac.")
+    for f in folders:
+        refs = run(['git', '-C', f, 'for-each-ref', '--sort=-refname', '--count=60', '--format=%(refname)',
+                    'refs/handoff/'], check=False).stdout.split()
+        name = os.path.basename(f)
+        back = next((r for r in refs if r.endswith(f'-{name}-back')), None)
+        out = next((r for r in refs if r.endswith(f'-{name}-out')), None)
+        if back and out:
+            log(f'  overnight changes in {f}: git -C {f} diff {out} {back}')
+
+
+def cmd_bind(args):
+    """A reopened node (fresh id) now shows agent <node>: remember it, so bring-back and Reconnect
+    use that canvas node while the box session keeps the agent's own name."""
+    t = find_tab(args.tab)
+    st = load_state(t['id'])
+    if st.get('where') != HOST:
+        die(f"tab {t['name']} is not on {HOST}")
+    st.setdefault('canvas', {})[args.node] = args.canvas
+    # Mac copy only: the box's copy of this file holds the stations opened there; never overwrite it.
+    os.makedirs(os.path.dirname(state_path(t['id'])), exist_ok=True)
+    tmp = state_path(t['id']) + '.tmp'
+    json.dump(st, open(tmp, 'w'), indent=2)
+    os.replace(tmp, state_path(t['id']))
+    log(f'{args.canvas} now shows {args.node}')
+
+
+def pane_of(st, node):
+    """The canvas node showing an agent: a reopened node's fresh id, else the agent's own."""
+    return (st.get('canvas') or {}).get(node) or node
+
+
+def cmd_reconnect(args):
+    """Re-attach a node to its agent on the box (after a Mac reboot, or a stopped attach loop)."""
+    t = find_tab(args.tab)
+    st = load_state(t['id'])
+    if st.get('where') != HOST:
+        die(f"tab {t['name']} is not on {HOST}")
+    if not any(a['node'] == args.node for a in st.get('agents', [])) and \
+            not any(a['node'] == args.node for a in (json.loads(ssh(f'cat ~/.cloud-handoff/tabs/{q(t["id"])}.json 2>/dev/null || echo {{}}').stdout or '{}').get('agents') or [])):
+        die('that node is not one of the agents on the box')
+    pane = pane_of(st, args.node)
+    if attach_loop_running(pane):
+        log('already connected')
+        return
+    if pane_command(pane) not in SHELLS:
+        die('its terminal is not at a shell (start it with ▶ first, or open a shell in it)')
+    type_in_pane(pane, attach_line(args.node))
+    log('reconnecting')
+
+
+def cmd_queue(args):
+    """Give an agent its next task; the box delivers it when that agent goes idle."""
+    t = find_tab(args.tab)
+    st = load_state(t['id'])
+    agents = st.get('agents') if st.get('where') == HOST else tab_agents(t)
+    key = args.agent.lower()
+    hits = [a for a in agents if key in (a['node'].lower(),) or key in a['title'].lower()]
+    if len(hits) != 1:
+        die(('no agent' if not hits else 'several agents') + f' in {t["name"]} match {args.agent!r}: '
+            + ', '.join(a['title'] for a in (hits or agents)))
+    a = hits[0]
+    line = json.dumps({'node': a['node'], 'title': a['title'], 'text': ' '.join(args.task)})
+    ssh(f"mkdir -p ~/.cloud-handoff && printf '%s\\n' {q(line)} >> ~/.cloud-handoff/inbox.jsonl")
+    log(f"queued for {a['title']}; it gets it the next time it goes idle on {HOST}"
+        + ('' if st.get('where') == HOST else ' (after you hand the tab off)'))
+
+
+# ---------- setting up the box ----------
+
+BOX_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'box')
+
+
+def mac_timezone():
+    """This Mac's zone name (e.g. Europe/Berlin), so the box's reports use the user's clock."""
+    real = os.path.realpath('/etc/localtime')
+    return real.split('zoneinfo/', 1)[1] if 'zoneinfo/' in real else None
+
+
+def box_config():
+    """What the box side needs to know about this Mac; written to ~/.cloud-handoff/box.json there."""
+    return {'name': HOST, 'claude_args': CLAUDE_ARGS, 'mac_home': HOME,
+            'canvas_shim': os.path.join(CANVAS_CONTROL, 'nodeterm.sh'), 'tz': mac_timezone()}
+
+
+def write_box_config():
+    text = json.dumps(box_config(), indent=1)
+    ssh(f'mkdir -p ~/.cloud-handoff && printf %s {q(text)} > ~/.cloud-handoff/box.json.tmp '
+        f'&& mv ~/.cloud-handoff/box.json.tmp ~/.cloud-handoff/box.json')
+
+
+# One line per missing piece, named, so the person knows what to install. The box runs the overseer
+# under systemd, the agents under tmux, and receives copies by rsync and git.
+BOX_PROBE = r'''
+for t in python3 tmux rsync git systemctl; do command -v "$t" >/dev/null 2>&1 || echo "MISSING $t"; done
+command -v python3 >/dev/null 2>&1 && { python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' || echo "MISSING python3 3.9 or newer"; }
+bash -lc 'command -v claude' >/dev/null 2>&1 || [ -x "$HOME/.local/bin/claude" ] || echo "MISSING claude"
+sudo -n true >/dev/null 2>&1 || echo "MISSING sudo without a password"
+echo PROBE-DONE
+'''
+
+WHAT_IS_MISSING = {
+    'claude': 'claude (the Claude Code CLI, signed in: run `claude` once on the box)',
+    'sudo without a password': 'sudo without a password (install.sh adds a systemd service)',
+}
+
+
+def cmd_setup(_):
+    if not os.path.isdir(BOX_SRC):
+        die(f'the box files are not next to this script ({BOX_SRC})')
+    log(f'step 1 of 4: checking {HOST}')
+    r = run(['ssh', *CM, HOST, BOX_PROBE], check=False)
+    if r.returncode != 0 or 'PROBE-DONE' not in r.stdout:
+        why = (r.stderr or '').strip().splitlines()[-1:] or [f'exit {r.returncode}']
+        die(f'cannot reach {HOST} over SSH without a prompt ({why[0][:200]}). It must be a host alias in '
+            f'~/.ssh/config that logs in with a key.')
+    missing = [ln[len('MISSING '):] for ln in r.stdout.splitlines() if ln.startswith('MISSING ')]
+    if missing:
+        die(f'{HOST} is missing: ' + '; '.join(WHAT_IS_MISSING.get(m, m) for m in missing))
+    log(f'  {HOST} has python3, tmux, rsync, git, systemd and claude')
+    log(f'step 2 of 4: copying the box files to {HOST}:~/cloud-handoff')
+    run(['rsync', '-a', '--partial', '--exclude', '__pycache__', '--exclude', '.DS_Store', '-e', SSH_CMD,
+         BOX_SRC + '/', f'{HOST}:cloud-handoff/'], net=True)
+    log('step 3 of 4: writing this Mac\'s settings to the box')
+    write_box_config()
+    log('step 4 of 4: installing (hooks, canvas stand-in, overseer service)')
+    env = {'HANDOFF_MAC_HOME': HOME, 'HANDOFF_CANVAS_SHIM_DIR': CANVAS_CONTROL}
+    line = ' '.join(f'{k}={q(v)}' for k, v in env.items()) + ' sh ~/cloud-handoff/install.sh 2>&1'
+    proc = subprocess.Popen(['ssh', *CM, HOST, line], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for out in proc.stdout:
+        if out.strip():
+            log('  ' + out.rstrip())
+    if proc.wait() != 0:
+        die(f'install.sh failed on {HOST} (exit {proc.returncode}); the lines above say where')
+    log(f'done. {HOST} is ready for hand-offs.')
+
+
+def main():
+    p = argparse.ArgumentParser(prog='handoff', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='verb', required=True)
+    sub.add_parser('status').set_defaults(fn=cmd_status)
+    for name, fn in (('plan', cmd_plan), ('sync', cmd_sync), ('out', cmd_out)):
+        s = sub.add_parser(name)
+        s.add_argument('tab')
+        s.add_argument('--folder', action='append', help='extra folder the agents work in (repeatable)')
+        s.add_argument('--force', action='store_true')
+        s.add_argument('--json', action='store_true', help='plan only: machine-readable output')
+        s.set_defaults(fn=fn)
+    wh = sub.add_parser('where', help='where <tab>: JSON, local only (the Cloud button polls it)')
+    wh.add_argument('tab')
+    wh.set_defaults(fn=cmd_where)
+    b = sub.add_parser('back')
+    b.add_argument('tab')
+    b.add_argument('--force', action='store_true')
+    b.set_defaults(fn=cmd_back)
+    bd = sub.add_parser('bind', help='bind <tab> <agent node> <canvas node>: a reopened node shows that agent')
+    bd.add_argument('tab')
+    bd.add_argument('node')
+    bd.add_argument('canvas')
+    bd.set_defaults(fn=cmd_bind)
+    rc = sub.add_parser('reconnect', help='reconnect <tab> <node>: re-attach a node to its agent on the box')
+    rc.add_argument('tab')
+    rc.add_argument('node')
+    rc.set_defaults(fn=cmd_reconnect)
+    qp = sub.add_parser('queue', help='queue <tab> <agent> <task...>: next task for an agent on the box')
+    qp.add_argument('tab')
+    qp.add_argument('agent', help='part of the agent title, or its node id')
+    qp.add_argument('task', nargs='+')
+    qp.set_defaults(fn=cmd_queue)
+    sub.add_parser('setup', help='install or update the box side on HANDOFF_HOST').set_defaults(fn=cmd_setup)
+    w = sub.add_parser('warm', help='background sync during the day: warm on|off <tab>, warm (list), warm run')
+    w.add_argument('action', nargs='?', default='list', choices=['on', 'off', 'list', 'run'])
+    w.add_argument('tab', nargs='?')
+    w.add_argument('--every', type=int, default=20, help='minutes between syncs (default 20)')
+    w.set_defaults(fn=cmd_warm)
+    args = p.parse_args()
+    # The ssh ControlPath lives in STATE: on a Mac that never ran this, every ssh would fail to bind it.
+    os.makedirs(STATE, exist_ok=True)
+    os.chmod(STATE, 0o700)
+    if not HOST:
+        die('no cloud box set: name an SSH host alias in nodeterm Settings → Agents → Cloud hand-off '
+            '(or set HANDOFF_HOST)')
+    if HOST.startswith('-') or not re.match(r'^[A-Za-z0-9._@:%+-]+$', HOST):
+        die(f'{HOST!r} is not an SSH host alias')
+    if args.verb != 'warm' and config().get('warm') and not warm_running():
+        ensure_warm_loop()                       # restarts the loop after a Mac reboot
+    if args.verb in ('out', 'back', 'sync'):
+        with lock(wait=False):
+            args.fn(args)
+    else:
+        args.fn(args)
+
+
+if __name__ == '__main__':
+    main()

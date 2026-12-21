@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cloud agents</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <defs>
+    <!-- 24 grid, 1.5 stroke, round caps and joins, currentColor -->
+    <symbol id="i-pass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.25"/><path d="M8.25 12.25l2.5 2.5 5-5.25"/></symbol>
+    <symbol id="i-error" viewBox="0 0 24 24"><path d="M12 3.75l9 15.75H3z"/><path d="M12 9.75v4.25M12 16.9v.1"/></symbol>
+    <symbol id="i-running" viewBox="0 0 24 24"><path d="M12 3.75a8.25 8.25 0 1 0 8.25 8.25"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><circle cx="10.75" cy="10.75" r="6.25"/><path d="M15.5 15.5l4.75 4.75M8.25 10.9l1.9 1.9 3.1-3.4"/></symbol>
+    <symbol id="i-manual" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.25" stroke-dasharray="2.6 2.6"/><path d="M12 12v.01"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.75" cy="10.75" r="6.25"/><path d="M15.5 15.5l4.75 4.75"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.75"/><path d="M12 3v1.75M12 19.25V21M3 12h1.75M19.25 12H21M5.6 5.6l1.25 1.25M17.15 17.15l1.25 1.25M5.6 18.4l1.25-1.25M17.15 6.85l1.25-1.25"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.25A7.5 7.5 0 0 1 9.75 4.5a7.5 7.5 0 1 0 9.75 9.75z"/></symbol>
+    <symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.25"/><path d="M12 3.75v16.5"/><path d="M12 6.5a5.5 5.5 0 0 1 0 11"/></symbol>
+    <symbol id="i-overview" viewBox="0 0 24 24"><path d="M4.75 5.75h14.5M4.75 10.25h9M4.75 14.75h14.5M4.75 19.25h9"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3.75" y="5.25" width="16.5" height="13.5" rx="2"/><path d="M7.75 5.25v13.5M16.25 5.25v13.5M3.75 9.75h4M3.75 14.25h4M16.25 9.75h4M16.25 14.25h4"/></symbol>
+  </defs>
+</svg>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="brand">
+    <span class="brand-name">Cloud agents</span>
+    <span class="brand-sub" id="brandSub"></span>
+  </div>
+  <div class="seg tab-seg" id="tabSeg" role="group" aria-label="Tabs">
+  </div>
+  <label class="search">
+    <svg class="ic" aria-hidden="true"><use href="#i-search"/></svg>
+    <span class="sr">Search agents and activity</span>
+    <input id="search" type="search" placeholder="Search agent, tab, activity" autocomplete="off" spellcheck="false">
+    <kbd aria-hidden="true">/</kbd>
+  </label>
+  <span class="updated" id="updated" aria-live="polite"></span>
+  <button class="icon-btn" id="themeBtn" type="button" aria-label="Theme: system">
+    <svg class="ic" aria-hidden="true"><use href="#i-auto"/></svg>
+  </button>
+</header>
+
+<div class="shell">
+  <nav class="side" aria-label="Views and groups">
+    <ul class="nav" id="viewNav"></ul>
+    <div class="side-head">
+      <span>Tabs</span>
+      <span class="mono dim" id="groupTotal"></span>
+    </div>
+    <ul class="flows" id="groupList"></ul>
+    <dl class="keys" aria-label="Keyboard shortcuts">
+      <div><dt><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dt><dd>Agents, activity, screens</dd></div>
+      <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
+      <div><dt><kbd>Esc</kbd></dt><dd>Clear</dd></div>
+    </dl>
+  </nav>
+  <div class="phone-views"><div class="seg" id="phoneViews" role="group" aria-label="Views"></div><div class="seg tab-seg-phone" id="phoneTabs" role="group" aria-label="Tabs"></div></div>
+  <main id="main" tabindex="-1"></main>
+</div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

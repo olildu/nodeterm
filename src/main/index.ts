@@ -1720,6 +1720,7 @@ app.whenReady().then(async () => {
   // Fork-only: the Cloud button (move a tab's agents to the cloud box and back).
   registerCloudHandoffIpc({
     handle: (channel, fn) => ipcMain.handle(channel, (_e, req) => fn(req)),
+    getSettings: () => settingsStore.get(),
     send: (channel, payload) => {
       for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, payload)
     }

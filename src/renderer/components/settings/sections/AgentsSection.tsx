@@ -57,6 +57,8 @@ import { Select } from '@renderer/ui/Select'
 import { Switch } from '@renderer/ui/Switch'
 import { NumberField } from '@renderer/ui/NumberField'
 import { SettingsSection } from '../SettingsSection'
+import { startCloudRun, useCloudRun } from '../../CloudHandoff'
+import { CLOUD_HANDOFF_MB_MAX, CLOUD_HANDOFF_MB_MIN, sanitizeCloudHandoffHost } from '@shared/cloud-handoff-settings'
 import { SearchableRow } from '../SearchableRow'
 import { FieldRow } from '../FieldRow'
 import { IntegrationSettings } from '../IntegrationConsent'
@@ -221,6 +223,10 @@ const ROWS = {
       'restart',
       'reopen'
     ]
+  },
+  cloudHandoff: {
+    title: 'Cloud hand-off',
+    keywords: ['cloud', 'hand-off', 'handoff', 'box', 'ssh', 'host', 'server', 'move', 'remote', 'overnight']
   }
 }
 /**
@@ -901,6 +907,90 @@ export function AgentsSection({ isActive }: { isActive: boolean }): React.JSX.El
           }
         />
       </SearchableRow>
+      {window.nodeTerminal?.cloudHandoff && (
+        <SearchableRow {...ROWS.cloudHandoff}>
+          <CloudHandoffSettings />
+        </SearchableRow>
+      )}
     </SettingsSection>
+  )
+}
+
+/** Settings' own id for a setup run, so its progress does not land on a tab's Cloud button. */
+const SETUP_RUN_ID = 'settings-cloud-setup'
+
+/** Fork-only, desktop: where the Cloud button sends a tab's agents. */
+function CloudHandoffSettings(): React.JSX.Element {
+  const settings = useSettings((s) => s.settings)
+  const update = useSettings((s) => s.update)
+  const run = useCloudRun(SETUP_RUN_ID)
+  const host = sanitizeCloudHandoffHost(settings.cloudHandoffHost)
+  const busy = !!run && !run.done
+  const last = run?.lines[run.lines.length - 1]
+  return (
+    <>
+      <FieldRow
+        label="Cloud hand-off"
+        description="The Cloud button moves a tab's Claude agents to your own server over SSH and back. It needs Python 3 on this computer and an SSH host alias (from ~/.ssh/config) that logs in with a key. Empty = off."
+        control={
+          <div className="flex items-center gap-2">
+            <Input
+              className="w-48"
+              placeholder="SSH host alias"
+              aria-label="Cloud hand-off SSH host"
+              spellCheck={false}
+              value={settings.cloudHandoffHost}
+              onChange={(e) => update({ cloudHandoffHost: e.target.value })}
+            />
+            <Button
+              disabled={!host || busy}
+              title="Install or update the hand-off service on this host"
+              onClick={() => startCloudRun(SETUP_RUN_ID, 'setup')}
+            >
+              {busy ? 'Setting up…' : 'Set up box'}
+            </Button>
+          </div>
+        }
+      />
+      {run && last ? (
+        <div className={`text-[12px] ${run.done && run.ok === false ? 'text-danger' : 'text-muted'}`}>
+          {run.done ? (run.ok ? 'Box set up. ' : 'Setup stopped: ') : ''}
+          {last}
+        </div>
+      ) : null}
+      <FieldRow
+        label="Claude options on the box"
+        description="How claude starts there, before --resume."
+        control={
+          <Input
+            className="w-72"
+            aria-label="Claude options on the box"
+            spellCheck={false}
+            disabled={!host}
+            value={settings.cloudHandoffClaudeArgs}
+            onChange={(e) => update({ cloudHandoffClaudeArgs: e.target.value })}
+          />
+        }
+      />
+      <FieldRow
+        label="Memory per agent"
+        description="Free memory the box must have for each agent before a move goes ahead."
+        control={
+          <div className="flex items-center gap-2">
+            <NumberField
+              value={settings.cloudHandoffMbPerAgent}
+              ariaLabel="Memory per agent in MB"
+              disabled={!host}
+              min={CLOUD_HANDOFF_MB_MIN}
+              max={CLOUD_HANDOFF_MB_MAX}
+              step={100}
+              // Cleared → the default; the bounds are enforced where it is read (settings load, main).
+              onChange={(v) => update({ cloudHandoffMbPerAgent: v || 1200 })}
+            />
+            <span className="text-[13px] text-muted">MB</span>
+          </div>
+        }
+      />
+    </>
   )
 }

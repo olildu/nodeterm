@@ -217,6 +217,42 @@ describe('SettingsStore nested-default merge', () => {
     })
   })
 
+  describe('cloud hand-off', () => {
+    const load = (saved: Record<string, unknown>): Settings => {
+      writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(saved), 'utf-8')
+      const store = new SettingsStore()
+      store.init()
+      return store.get()
+    }
+
+    it('defaults to off for a settings.json that predates the keys', () => {
+      expect(load({ fontSize: 13 })).toMatchObject({
+        cloudHandoffHost: '',
+        cloudHandoffClaudeArgs: '--permission-mode auto',
+        cloudHandoffMbPerAgent: 1200
+      })
+    })
+
+    it('keeps a host alias, trimmed', () => {
+      expect(load({ cloudHandoffHost: ' my-box ' }).cloudHandoffHost).toBe('my-box')
+      expect(load({ cloudHandoffHost: 'me@box.example:22' }).cloudHandoffHost).toBe('me@box.example:22')
+    })
+
+    it('drops a hand-edited host that ssh would read as an option or that is not text', () => {
+      expect(load({ cloudHandoffHost: '-oProxyCommand=id' }).cloudHandoffHost).toBe('')
+      expect(load({ cloudHandoffHost: 'two words' }).cloudHandoffHost).toBe('')
+      expect(load({ cloudHandoffHost: 42 }).cloudHandoffHost).toBe('')
+    })
+
+    it('keeps claude options on one line and the memory inside its bounds', () => {
+      expect(load({ cloudHandoffClaudeArgs: '--model opus\n--x' }).cloudHandoffClaudeArgs).toBe('--model opus --x')
+      expect(load({ cloudHandoffClaudeArgs: null }).cloudHandoffClaudeArgs).toBe('--permission-mode auto')
+      expect(load({ cloudHandoffMbPerAgent: 1 }).cloudHandoffMbPerAgent).toBe(256)
+      expect(load({ cloudHandoffMbPerAgent: 1e9 }).cloudHandoffMbPerAgent).toBe(65536)
+      expect(load({ cloudHandoffMbPerAgent: 'lots' }).cloudHandoffMbPerAgent).toBe(1200)
+    })
+  })
+
   describe('agent launch mode migration', () => {
     const loadWith = (saved: Record<string, unknown>): Settings => {
       writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(saved), 'utf-8')

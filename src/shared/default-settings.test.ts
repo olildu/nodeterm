@@ -42,6 +42,12 @@ describe('DEFAULT_SETTINGS', () => {
     expect(DEFAULT_SETTINGS.offerCloseProjectOnLastSession).toBe(false)
   })
 
+  it('ships Cloud hand-off off: no host, so no Cloud button until the user names a box', () => {
+    expect(DEFAULT_SETTINGS.cloudHandoffHost).toBe('')
+    expect(DEFAULT_SETTINGS.cloudHandoffClaudeArgs).toBe('--permission-mode auto')
+    expect(DEFAULT_SETTINGS.cloudHandoffMbPerAgent).toBe(1200)
+  })
+
   it('keeps common identifier and path characters inside terminal word selections', () => {
     expect(DEFAULT_SETTINGS.terminalWordSeparator).not.toMatch(/[-_/.]/)
   })
