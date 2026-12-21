@@ -17542,6 +17542,7 @@ export function Canvas() {
   // Sound effects have their OWN cooldown: they fire whether or not the window is focused, so they
   // can't share the notification one (which only ticks in the background).
   const sfxCooldownRef = useRef<Record<string, number>>({})
+  const buzzCooldownRef = useRef<Record<string, number>>({})
   useEffect(() => {
     // Notification context = the node's folder name (or its title).
     const contextFor = (nodeId: string): string => {
@@ -17614,6 +17615,15 @@ export function Canvas() {
           if (t - (sfxCooldownRef.current[e.nodeId] ?? 0) >= 5000) {
             sfxCooldownRef.current[e.nodeId] = t
             playSfx(sound, snd.soundVolume, snd.customAlertSounds)
+          }
+        }
+        // Fork-only: trackpad buzz + phone push on a finish (main does both; see shared/done-buzz.ts).
+        // The title names only the agent: the push goes through a public ntfy relay.
+        if (sound === 'done' && (snd.doneHaptic || snd.donePushTopic) && window.nodeTerminal.doneBuzz) {
+          const t = Date.now()
+          if (t - (buzzCooldownRef.current[e.nodeId] ?? 0) >= 5000) {
+            buzzCooldownRef.current[e.nodeId] = t
+            void window.nodeTerminal.doneBuzz({ title: `${agentLabel} finished` })
           }
         }
         // OS notification only when the whole window is in the background.

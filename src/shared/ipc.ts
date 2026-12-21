@@ -166,6 +166,8 @@ export const IPC = {
   /** Copy local files as file references (not bytes/text) to the macOS system clipboard. */
   clipboardWriteFiles: 'clipboard:write-files',
   appNotify: 'app:notify',
+  /** Fork-only: turn finished → trackpad buzz + ntfy push (shared/done-buzz.ts). */
+  appDoneBuzz: 'app:done-buzz',
   appOpenNotificationSettings: 'app:open-notification-settings',
   appFocusNode: 'app:focus-node',
   appSetBadge: 'app:set-badge',

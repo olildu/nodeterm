@@ -14,6 +14,8 @@ import { startTriggerService } from '../core/trigger-service'
 import { readAgentSessionName, type AgentSessionNameDeps } from '../core/agent-session-name'
 import { readFile, readdir as fsReaddir, realpath as fsRealpath, lstat as fsLstat, writeFile as fsWriteFile, mkdir as fsMkdir, open as fsOpen } from 'fs/promises'
 import { existsSync, statSync, openSync, fstatSync, readFileSync, closeSync } from 'fs'
+import { execFile } from 'child_process'
+import { DONE_HAPTIC_ARGS, donePushUrl, hapticHelperCandidates, sanitizeDoneBuzzSettings } from '../shared/done-buzz'
 import { homedir, hostname, tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, shell, systemPreferences, webContents } from 'electron'
@@ -2063,6 +2065,34 @@ app.whenReady().then(async () => {
       })
     }
   )
+
+  // Fork-only: a turn finished — buzz the trackpad and/or push to the user's ntfy topic, as the
+  // settings say. Fire-and-forget: the helper and the push each run detached with a short timeout,
+  // and a failure only logs. Unlike app:notify this ignores window focus (like the chime).
+  ipcMain.handle(IPC.appDoneBuzz, async (_e, payload: { title?: unknown }) => {
+    const s = sanitizeDoneBuzzSettings(settingsStore.get())
+    if (s.doneHaptic && process.platform === 'darwin') {
+      const helper = hapticHelperCandidates(
+        app.isPackaged ? process.resourcesPath : undefined,
+        app.isPackaged ? undefined : process.cwd()
+      ).find((p) => existsSync(p))
+      if (helper) {
+        execFile(helper, [...DONE_HAPTIC_ARGS], { timeout: 5000 }, (err) => {
+          if (err) console.warn('[done-buzz] haptic-helper failed:', err.message)
+        })
+      }
+    }
+    const url = donePushUrl(s.donePushTopic)
+    if (url) {
+      const title = typeof payload?.title === 'string' ? payload.title.replace(/[\r\n]+/g, ' ').slice(0, 120) : ''
+      void fetch(url, {
+        method: 'POST',
+        headers: { Title: title || 'Agent finished' },
+        body: 'A nodeterm session is done',
+        signal: AbortSignal.timeout(10000)
+      }).catch((err: unknown) => console.warn('[done-buzz] ntfy push failed:', (err as Error)?.message))
+    }
+  })
 
   // Deep-link to the OS notification settings so the user can re-grant a denied
   // permission (macOS never re-prompts once the app's record exists). The URL is a

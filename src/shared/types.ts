@@ -2326,6 +2326,11 @@ export interface Settings {
   soundEffects: boolean
   /** Sound-effect volume, 0..1. */
   soundVolume: number
+  /** Fork-only: buzz the Mac's trackpad (native haptic-helper) when a turn finishes. macOS only. */
+  doneHaptic: boolean
+  /** Fork-only: ntfy topic to push to when a turn finishes, so the phone buzzes. Empty = off.
+   *  Read back through `sanitizeDonePushTopic` (shared/done-buzz.ts). */
+  donePushTopic: string
   /** User-picked replacements for the built-in chimes, per alert kind (issue #289). Holds only a
    *  display name + a stamp — the FILE lives in the core's data dir (`<userData>/sounds/`), never
    *  at the user's original path. Read through `customAlertSoundFor` (hand-editable JSON); an
@@ -2662,6 +2667,8 @@ export const DEFAULT_SETTINGS: Settings = {
   notifyConsentAsked: false,
   soundEffects: true,
   soundVolume: 0.5,
+  doneHaptic: false,
+  donePushTopic: '',
   customAlertSounds: {},
   customAgents: [],
   modelGateway: { baseUrl: '', apiKey: '' },
@@ -5025,6 +5032,9 @@ export interface NodeTerminalApi {
   /** Show an OS notification (main suppresses it if the window is focused). 'failed' =
    *  the OS rejected it (e.g. macOS permission denied) — surface it, don't ignore it. */
   notify(payload: NotifyPayload): Promise<'shown' | 'failed' | 'skipped'>
+  /** Fork-only, desktop: a turn finished — buzz the trackpad and/or push to the ntfy topic, as the
+   *  settings say. Absent in the browser bridges (no trackpad, and the host is not the user's Mac). */
+  doneBuzz?(payload: { title: string }): Promise<void>
   /** Open the OS notification settings pane (macOS; no-op elsewhere) to re-grant permission. */
   openNotificationSettings(): Promise<void>
   /** Fires when a notification is clicked, asking the renderer to focus a node. Returns unsubscribe. */

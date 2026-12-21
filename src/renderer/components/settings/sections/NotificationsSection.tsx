@@ -5,6 +5,8 @@ import { SearchableRow } from '../SearchableRow'
 import { FieldRow } from '../FieldRow'
 import { Switch } from '@renderer/ui/Switch'
 import { Button } from '@renderer/ui/Button'
+import { Input } from '@renderer/ui/Input'
+import { sanitizeDonePushTopic } from '@shared/done-buzz'
 import { isMacPlatform, isWindowsPlatform } from '@shared/platform-utils'
 import { notificationsBlockedCopy } from '@renderer/lib/notificationsBlockedCopy'
 import { checkCustomSfx, playSfx } from '@renderer/lib/sfx'
@@ -27,6 +29,10 @@ const ROWS = {
   sound: {
     title: 'Play a sound when a turn finishes or needs you',
     keywords: ['sound', 'audio', 'sfx', 'effect', 'chime', 'beep', 'retro', '8-bit', 'chiptune', 'volume', 'mute', 'finished', 'needs you', 'custom', 'file', 'mp3', 'wav', 'own sound']
+  },
+  doneBuzz: {
+    title: 'Buzz the trackpad and your phone when a turn finishes',
+    keywords: ['buzz', 'vibrate', 'vibration', 'haptic', 'haptics', 'trackpad', 'taptic', 'ntfy', 'phone', 'iphone', 'push', 'topic', 'finished', 'done']
   },
   mobilePush: {
     title: 'Send push notifications to your paired phone',
@@ -260,6 +266,11 @@ export function NotificationsSection({ isActive }: { isActive: boolean }): React
           <CustomSoundRow kind="needsYou" volume={soundVolume} />
         </div>
       </SearchableRow>
+      {window.nodeTerminal?.doneBuzz && (
+        <SearchableRow {...ROWS.doneBuzz}>
+          <DoneBuzzSettings />
+        </SearchableRow>
+      )}
       <SearchableRow {...ROWS.mobilePush}>
         <FieldRow
           label="Send push notifications to your paired phone"
@@ -325,5 +336,54 @@ export function NotificationsSection({ isActive }: { isActive: boolean }): React
         </div>
       </SearchableRow>
     </SettingsSection>
+  )
+}
+
+/** Fork-only, desktop: trackpad buzz + ntfy push when a turn finishes (shared/done-buzz.ts). */
+function DoneBuzzSettings(): React.JSX.Element {
+  const doneHaptic = useSettings((s) => s.settings.doneHaptic)
+  const donePushTopic = useSettings((s) => s.settings.donePushTopic)
+  const update = useSettings((s) => s.update)
+  const topicOk = !donePushTopic || sanitizeDonePushTopic(donePushTopic) === donePushTopic.trim()
+  return (
+    <>
+      {isMacPlatform() && (
+        <FieldRow
+          label="Buzz the trackpad when a turn finishes"
+          description="One short buzz on the Force Touch trackpad. You feel it only while a finger rests on the trackpad."
+          control={
+            <Switch
+              checked={doneHaptic}
+              ariaLabel="Trackpad buzz on finish"
+              onChange={(on) => update({ doneHaptic: on })}
+            />
+          }
+        />
+      )}
+      <FieldRow
+        label="Push to your phone via ntfy"
+        description="Install the ntfy app on your phone and subscribe to a long, hard-to-guess topic; put the same topic here. Messages go through the public ntfy.sh relay and name only the agent. Empty = off."
+        note={topicOk ? undefined : 'Use 1–64 letters, digits, - or _.'}
+        control={
+          <div className="flex items-center gap-2">
+            <Input
+              className="w-56"
+              placeholder="ntfy topic"
+              aria-label="ntfy topic"
+              spellCheck={false}
+              value={donePushTopic}
+              onChange={(e) => update({ donePushTopic: e.target.value })}
+            />
+            <Button
+              disabled={!doneHaptic && !sanitizeDonePushTopic(donePushTopic)}
+              title="Send a test buzz and push now"
+              onClick={() => void window.nodeTerminal.doneBuzz?.({ title: 'Test from nodeterm' })}
+            >
+              Test
+            </Button>
+          </div>
+        }
+      />
+    </>
   )
 }
