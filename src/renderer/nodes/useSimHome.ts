@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ApksimDeviceKey, SimApi, SimApp, SimAppsResult, SimNotification, SimStatus } from '@shared/sim'
-import { appsOn, newBanners, seenOf, type Seen } from '../lib/simHome'
+import type { ApksimDeviceKey, SimApi, SimApp, SimAppsResult, SimStatus } from '@shared/sim'
+import type { SimNotification } from '@shared/simNotifications'
+import { appsOn, bayItems, newBanners, seenOf, type Seen } from '../lib/simHome'
 
 export interface SimBanner {
   id: number
@@ -18,6 +19,7 @@ const BANNERS_MAX = 3
 export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | undefined, atHome: boolean) {
   const [list, setList] = useState<SimAppsResult | null>(null)
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
+  const [notes, setNotes] = useState<ReadonlyMap<string, SimNotification[]>>(new Map())
   const [banners, setBanners] = useState<SimBanner[]>([])
   const kept = useRef(new Map<string, () => void>())
   const apps = list && home ? appsOn(home, list.apps) : []
@@ -48,6 +50,9 @@ export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | 
     kept.current.get(udid)?.()
     kept.current.delete(udid)
     setRunning((s) => new Set([...s].filter((u) => u !== udid)))
+    // They go with their app, as on a phone when it is force-stopped.
+    setNotes((m) => new Map([...m].filter(([u]) => u !== udid)))
+    setBanners((b) => b.filter((x) => x.app.udid !== udid))
   }, [])
 
   /** Keep `udid` running, and listen to it, until it ends or this node goes. */
@@ -67,6 +72,17 @@ export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | 
           if (s.notifications) {
             announce(udid, newBanners(seen, s.notifications))
             seen = seenOf(s.notifications)
+            const now = s.notifications
+            setNotes((m) => (m.get(udid) === now ? m : new Map(m).set(udid, now)))
+            // A banner shows its notification as it is now, and goes with it.
+            setBanners((b) =>
+              b.some((x) => x.app.udid === udid)
+                ? b.flatMap((x) => {
+                    const note = x.app.udid === udid ? now.find((n) => n.key === x.note.key) : x.note
+                    return note ? [{ ...x, note }] : []
+                  })
+                : b
+            )
           } else seen = undefined
         } else if (live && (s.phase === 'shutdown' || s.phase === 'error')) release(udid)
       }
@@ -91,6 +107,7 @@ export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | 
       for (const off of held.values()) off()
       held.clear()
       setRunning(new Set())
+      setNotes(new Map())
       setBanners([])
     }
   }, [home, sim])
@@ -110,5 +127,5 @@ export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | 
     for (const udid of up.split(' ')) if (udid) keep(udid)
   }, [up, keep])
 
-  return { list, apps, running, banners, refresh, keep, release, dismiss }
+  return { list, apps, running, banners, bay: bayItems(apps, notes), refresh, keep, release, dismiss }
 }

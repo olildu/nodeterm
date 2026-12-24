@@ -692,11 +692,4 @@ describe('the apksim home screens', () => {
     ] })
     expect(parseApps('oops')).toMatchObject({ ok: false, apps: [] })
   })
-  it('bounds what an app wrote in a notification', async () => {
-    const { toNotifications } = await import('./service')
-    expect(toNotifications([{ key: 'k', title: 'x'.repeat(999), posted: 'no', html: '<b>' }, null, {}])).toEqual([
-      { key: 'k', title: 'x'.repeat(200), text: '', posted: 0, ongoing: false }
-    ])
-    expect(toNotifications('x')).toEqual([])
-  })
 })

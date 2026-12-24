@@ -133,6 +133,7 @@ describe('apksim', () => {
   })
   it('offers every button but power', () => {
     expect(buttonsFor('android', 'apksim:calc').map((b) => b.name)).toEqual(['back', 'home', 'recents', 'voldown', 'volup'])
+    expect(buttonsFor('android', 'apksim:calc', true).map((b) => b.name)).toEqual(['back', 'home', 'voldown', 'volup'])
     expect(buttonsFor('android', 'android:Pixel_6')).toBe(PLATFORM_BUTTONS.android)
   })
   it('does not promise a 20 second boot', () => {

@@ -394,7 +394,7 @@ class ApksimController {
   private async watchNotifications(reads: Ctl | null): Promise<void> {
     if (!reads || this.reads !== reads || this.stopping) return
     try {
-      const reply = await reads.call('notifications shell')
+      const reply = await reads.call('notifications shell full')
       if (this.reads !== reads) return
       if (reply !== this.notified) {
         this.notified = reply
@@ -409,10 +409,12 @@ class ApksimController {
     this.notifyTimer = setTimeout(() => void this.watchNotifications(reads), NOTIFICATIONS_MS)
   }
 
-  /** Opens a notification as a tap on it does, or takes it away. */
-  private async notification(op: unknown, key: unknown): Promise<void> {
-    if ((op !== 'open' && op !== 'dismiss') || typeof key !== 'string' || !sendableKey(key)) throw new CmdError('bad-request', 'notification: op must be open or dismiss, with its key')
-    await this.live().inputs.call(`notifications ${op} ${key}`)
+  /** Opens a notification as a tap on it does, takes it away, or presses its Nth button (from 1). */
+  private async notification(op: unknown, key: unknown, index: unknown): Promise<void> {
+    const button = op === 'action' && Number.isInteger(index) ? ` ${index as number}` : ''
+    if ((op !== 'open' && op !== 'dismiss' && !button) || typeof key !== 'string' || !sendableKey(key)) throw new CmdError('bad-request', 'notification: op must be open, dismiss or action, with its key')
+    const reply = await this.live().inputs.call(`notifications ${op as string} ${key}${button}`)
+    if (/^(no such|ongoing)/.test(reply)) throw new CmdError('input-failed', reply === 'ongoing' ? 'An ongoing notification stays until its app ends it.' : 'That notification is gone.')
     if (op === 'open') this.maybeHome = false
   }
 
@@ -807,7 +809,7 @@ class ApksimController {
         })
       case 'notification':
         return input(async () => {
-          await this.notification(req.op, req.key)
+          await this.notification(req.op, req.key, req.index)
           done()
         })
       case 'close':

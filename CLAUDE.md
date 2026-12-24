@@ -8088,6 +8088,10 @@ deadlocked, which could not read Flutter labels, and which had no stream (the pi
 - **Notifications are polled** (`notifications shell`, once a second, ~5 ms), not listened for: apksim says "changed"
   only on the output of the process that started it. A banner is for a new or re-posted one; an ongoing one (timer) only
   the first time. They reach the node as `SimStatus.notifications`, bounded in core (an app wrote the text).
+  The bell opens the bay (`nodes/SimNotificationBay.tsx`), drawn as Android's shade; `nodes/SimNoteCard.tsx` draws one
+  card for the bay and the banners. The data model is `shared/simNotifications.ts`: `when` is wall clock, `posted` each
+  app's own clock (it only tells a re-post). Timers, pictures, coloured segments and custom layouts (`card`, a picture the
+  app draws) need our apksim build (`notifications shell full`); the stock one sends text, progress and buttons.
 - **`close` ends the app and keeps the helper; `quit` ends both.** Icons and names are saved beside the APK at each start
   (`icon.png`, `info.json` `label`); an app that never ran shows a letter. They come from `android-helper apps`, apart
   from `list`, which waits for the SDK and simctl.

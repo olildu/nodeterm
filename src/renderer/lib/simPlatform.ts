@@ -58,9 +58,9 @@ export const PLATFORM_BUTTONS: Record<SimPlatform, ReadonlyArray<{ name: SimButt
   ]
 }
 
-/** apksim has no power button; its Recents brings the one app back from the home screen. */
-export function buttonsFor(platform: SimPlatform, udid: string | undefined): ReadonlyArray<{ name: SimButton; title: string }> {
-  return isApksim(udid) ? PLATFORM_BUTTONS.android.filter((b) => b.name !== 'power') : PLATFORM_BUTTONS[platform]
+/** apksim has no power button; its Recents brings the one app back, which a node with a home screen does with its icon. */
+export function buttonsFor(platform: SimPlatform, udid: string | undefined, hasHome = false): ReadonlyArray<{ name: SimButton; title: string }> {
+  return isApksim(udid) ? PLATFORM_BUTTONS.android.filter((b) => b.name !== 'power' && !(hasHome && b.name === 'recents')) : PLATFORM_BUTTONS[platform]
 }
 
 /**

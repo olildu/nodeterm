@@ -161,7 +161,7 @@ One Android app as a Mac process (https://apksim.dev, Apple silicon), behind the
   while scrolling at 822x1782, ~4 ms from presented to stdout. An app nodeterm started is capped at 60 fps (`maxfps`);
   one started elsewhere with a `nodeterm:` owner keeps its rate, and closing its node never quits it.
 * **Launcher**: `close` ends the app and keeps the helper (`quit` ends both); `notification` with `op` (`open`,
-  `dismiss`) and `key`. Events: `notifications` `{items: [{key, title, text, posted, ongoing}]}`, first when the app is up,
+  `dismiss`) and `key`. Events: `notifications` `{items: [{key, …}]}` as apksim lists them (bounded in `shared/simNotifications.ts`), first when the app is up,
   then on every change (asked once a second); `app-info` when its icon and name were saved.
 * **Which apksim**: `NODETERM_APKSIM` (a full path), else the installed one.
 * **Input**: under 1 ms per touch. `text` is `type64`, never the clipboard; apksim logs its length, not the text. `key`

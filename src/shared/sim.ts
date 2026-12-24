@@ -5,6 +5,7 @@
 //
 // Everything here is pure and runs in the renderer, the main process and tests alike.
 import { SIMULATOR_UDID } from './run-config'
+import type { SimNotification } from './simNotifications'
 
 /**
  * An Android emulator, by AVD name: `android:<avd>`. AVD names are `[A-Za-z0-9._-]` (avdmanager's
@@ -81,14 +82,6 @@ export interface SimAppsResult {
   ok: boolean
   /** Why no app can start here. */
   hint?: string
-}
-
-export interface SimNotification {
-  key: string
-  title: string
-  text: string
-  posted: number
-  ongoing: boolean
 }
 
 /** A screen name, a size in dp (`411x891@2`) or in pixels (`1200x1920px@320dpi`). Never reads as a flag. */
@@ -368,8 +361,12 @@ export function sanitizeSimCommand(raw: unknown): SimSanitized {
       return { ok: true, cmd: out }
     }
     case 'notification': {
-      if (r.op !== 'open' && r.op !== 'dismiss') return bad('notification: op must be open or dismiss')
+      if (r.op !== 'open' && r.op !== 'dismiss' && r.op !== 'action') return bad('notification: op must be open, dismiss or action')
       if (typeof r.key !== 'string' || !/^\S{1,400}$/.test(r.key)) return bad('notification: key must be one word')
+      if (r.op === 'action') {
+        if (!Number.isInteger(r.index) || (r.index as number) < 1 || (r.index as number) > 5) return bad('notification: index must be 1 to 5')
+        return { ok: true, cmd: { cmd, op: r.op, key: r.key, index: r.index as number } }
+      }
       return { ok: true, cmd: { cmd, op: r.op, key: r.key } }
     }
     case 'info':

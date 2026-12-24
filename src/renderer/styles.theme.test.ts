@@ -105,6 +105,8 @@ describe('every CSS variable resolves', () => {
   // sites was a hardcoded white. A referenced-but-undefined variable is either that trap or a
   // typo — unless the renderer sets it at runtime.
   const SET_FROM_JS = new Set([
+    '--dp-wide', // AgentSimNode, the device's width in dp (its notification shade)
+    '--note-color', // SimNoteCard, the colour the app gave its notification
     '--term-bg', // App.tsx, from the terminal theme
     '--term-glass-bg', // TerminalNode, glass tint per node theme (lib/glassContrast.ts)
     '--term-glass-header-bg',

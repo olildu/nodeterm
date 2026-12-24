@@ -70,33 +70,17 @@ export function parseDevice(reply: string): { width: number; height: number; sca
   return { width, height, scale: Math.round(ratio * 160) / 160 }
 }
 
-export interface AppNotification {
-  key: string
-  title: string
-  text: string
-  /** When it was posted or last updated, on the app's own clock. */
-  posted: number
-  /** A foreground service's or a progress row: it is updated in place, so an update is no news. */
-  ongoing: boolean
-}
-
-/** `notifications shell`: base64 of a JSON list, newest first. The pictures in it are left out. */
-export function parseNotifications(reply: string): AppNotification[] | null {
-  let raw: unknown
+/**
+ * `notifications shell full`: base64 of a JSON list, newest first. Passed on as it is: core bounds and re-types
+ * it (shared/simNotifications). `full` asks for the pictures and timers; the stock apksim ignores the word.
+ */
+export function parseNotifications(reply: string): unknown[] | null {
   try {
-    raw = JSON.parse(Buffer.from(reply, 'base64').toString('utf8'))
+    const raw: unknown = JSON.parse(Buffer.from(reply, 'base64').toString('utf8'))
+    return Array.isArray(raw) ? raw : null
   } catch {
     return null
   }
-  if (!Array.isArray(raw)) return null
-  const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
-  return raw.slice(0, 20).flatMap((r: Record<string, unknown> | null) => {
-    const key = str(r?.key, 400)
-    if (!r || !key) return []
-    return [{
-      key, title: str(r.title, 200), text: str(r.text, 400), posted: Number(r.posted) || 0, ongoing: r.ongoing === true
-    }]
-  })
 }
 
 /** A key goes into a control command, which is split at spaces and ends at a newline. */

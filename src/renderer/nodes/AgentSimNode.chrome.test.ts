@@ -80,7 +80,7 @@ describe('motion and colour discipline', () => {
 
 describe('platform switch (iOS simulator / Android emulator)', () => {
   it('takes its header buttons from the platform table, not a fixed iPhone list', () => {
-    expect(tsx).toContain("buttonsFor(platform, udid ?? (atHome ? 'apksim:home' : undefined)).map")
+    expect(tsx).toContain("buttonsFor(platform, udid ?? (atHome ? 'apksim:home' : undefined), !!savedHome).map")
     expect(tsx).not.toMatch(/const BUTTONS\b/)
   })
   it('sizes and rounds the screen from the reported device and the platform, never iPhone constants', () => {

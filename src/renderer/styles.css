@@ -17526,8 +17526,7 @@ body.focus-mode .dock:hover {
   background: rgba(255, 255, 255, 0.16);
   transition: transform 120ms ease;
 }
-.simhome__icon img,
-.simbanner__icon img {
+.simhome__icon img {
   width: 100%;
   height: 100%;
 }
@@ -17535,6 +17534,23 @@ body.focus-mode .dock:hover {
 .simhome__icon--add {
   font-size: 7cqw;
   line-height: 1;
+}
+.simhome__tile {
+  position: relative;
+}
+.simhome__badge {
+  position: absolute;
+  top: -1.2cqw;
+  right: -1.2cqw;
+  min-width: 4.8cqw;
+  height: 4.8cqw;
+  box-sizing: border-box;
+  padding: 0 1.1cqw;
+  border-radius: 2.4cqw;
+  font-size: 3cqw;
+  font-weight: 600;
+  line-height: 4.8cqw;
+  background: var(--state-error);
 }
 .simhome__name {
   max-width: 100%;
@@ -17557,76 +17573,340 @@ body.focus-mode .dock:hover {
   position: absolute;
   z-index: 6;
   box-sizing: border-box;
-  container-type: inline-size;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 8px 0;
+  padding-top: 8px;
 }
-.simbanner {
-  display: flex;
-  align-items: stretch;
-  color: var(--text);
-  background: var(--panel-header);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+.simbell {
+  position: relative;
+}
+.simbell__count {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-width: 11px;
+  height: 11px;
+  box-sizing: border-box;
+  padding: 0 2px;
+  border-radius: 6px;
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 11px;
+  text-align: center;
+  color: #fff;
+  background: var(--state-error);
+}
+/* The shade and its cards are the device's content, drawn as Android draws them, so they keep Android's own
+   colours in both nodeterm themes (light, or dark when the app is). Sizes are the device's dp, with a floor. */
+.simbay,
+.simbanners {
+  --dp: max(calc(100cqw / var(--dp-wide, 411)), 0.72px);
+  container-type: inline-size;
+}
+.simbay {
+  position: absolute;
+  z-index: 6;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: rgba(22, 20, 32, 0.62);
+  scrollbar-width: none;
+  backdrop-filter: blur(14px);
+  /* theme-exempt: on the shade's own dark ground. */
+  color: #fff;
   cursor: default;
 }
-.simbanner button {
+.simbay__clock {
+  display: flex;
+  align-items: baseline;
+  gap: calc(8 * var(--dp));
+  padding: calc(22 * var(--dp)) calc(22 * var(--dp)) calc(12 * var(--dp));
+  font-size: calc(26 * var(--dp));
+}
+.simbay__clock small {
+  font-size: calc(14 * var(--dp));
+  opacity: 0.85;
+}
+.simbay__empty {
+  padding: calc(60 * var(--dp)) 0;
+  text-align: center;
+  font-size: calc(14 * var(--dp));
+  opacity: 0.85;
+}
+.simbay__clear {
+  display: block;
+  margin: calc(12 * var(--dp)) auto calc(24 * var(--dp));
+  padding: calc(9 * var(--dp)) calc(18 * var(--dp));
   border: 0;
-  background: none;
-  color: inherit;
+  border-radius: 999px;
   font: inherit;
+  font-size: calc(13 * var(--dp));
+  color: inherit;
+  background: rgba(255, 255, 255, 0.2);
   cursor: pointer;
 }
-.simbanner__open {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  gap: 8px;
-  padding: 8px 0 8px 10px;
-  text-align: left;
+.simbay__clear:hover {
+  background: rgba(255, 255, 255, 0.3);
 }
-.simbanner__icon {
-  flex: none;
-  width: 26px;
-  height: 26px;
+.simnote {
+  --note-bg: #fff;
+  --note-text: #1b1b1f;
+  --note-soft: #55545e;
+  --note-tint: color-mix(in srgb, var(--note-color, #4a5a92) 78%, #000);
+  position: relative;
+  display: flex;
+  gap: calc(12 * var(--dp));
+  box-sizing: border-box;
   overflow: hidden;
-  border-radius: 7px;
+  margin: 0 calc(10 * var(--dp)) calc(3 * var(--dp));
+  padding: calc(14 * var(--dp));
+  border-radius: calc(5 * var(--dp));
+  font-size: calc(14 * var(--dp));
+  line-height: 1.38;
+  color: var(--note-text);
+  background: var(--note-bg);
+  cursor: pointer;
+  user-select: none;
+  touch-action: pan-y;
+  transition: transform 0.18s ease-out;
+}
+.simnote--night {
+  --note-bg: #2b2b2e;
+  --note-text: #e6e1e5;
+  --note-soft: #c4c0ca;
+  --note-tint: color-mix(in srgb, var(--note-color, #b6c4ff) 60%, #fff);
+}
+.simnote--pulled {
+  transition: none;
+}
+.simbay__clock + .simnote {
+  border-top-left-radius: calc(24 * var(--dp));
+  border-top-right-radius: calc(24 * var(--dp));
+}
+.simbay > .simnote:last-of-type {
+  border-bottom-left-radius: calc(24 * var(--dp));
+  border-bottom-right-radius: calc(24 * var(--dp));
+}
+.simbanners .simnote {
+  margin-bottom: calc(6 * var(--dp));
+  border-radius: calc(24 * var(--dp));
+  box-shadow: 0 calc(4 * var(--dp)) calc(16 * var(--dp)) rgba(0, 0, 0, 0.35);
+}
+.simnote button {
+  border: 0;
+  font: inherit;
+  color: inherit;
+  background: none;
+  cursor: pointer;
+}
+.simnote__icon {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(var(--tint-rgb), 0.12);
+  width: calc(32 * var(--dp));
+  height: calc(32 * var(--dp));
+  overflow: hidden;
+  border-radius: 50%;
+  color: #fff;
+  background: var(--note-color, #4a5a92);
 }
-.simbanner__icon .simhome__letter {
-  font-size: 14px;
+.simnote__icon img {
+  width: 100%;
+  height: 100%;
 }
-.simbanner__words {
+.simnote__icon .simnote__mask {
+  width: 62%;
+  height: 62%;
+}
+.simnote__icon .simhome__letter {
+  font-size: calc(16 * var(--dp));
+}
+.simnote__body {
+  flex: 1;
   min-width: 0;
+}
+.simnote__head {
   display: flex;
-  flex-direction: column;
-  font-size: 11.5px;
-  line-height: 1.35;
+  align-items: center;
+  gap: calc(4 * var(--dp));
+  min-height: calc(20 * var(--dp));
+  font-size: calc(12 * var(--dp));
+  white-space: nowrap;
+  color: var(--note-soft);
 }
-.simbanner__app {
-  font-size: 10px;
-  color: var(--muted);
+.simnote__app,
+.simnote__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.simbanner__title {
+.simnote__timer {
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
+  color: var(--note-tint);
+}
+.simnote__gap {
+  flex: 1;
+}
+.simnote__button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(22 * var(--dp));
+  height: calc(20 * var(--dp));
+  padding: 0;
+  border-radius: 999px;
+}
+.simnote .simnote__button {
+  font-size: calc(15 * var(--dp));
+}
+.simnote .simnote__more {
+  background: color-mix(in srgb, var(--note-text) 9%, transparent);
+}
+.simnote__more svg {
+  width: calc(13 * var(--dp));
+}
+.simnote__more.on svg {
+  transform: rotate(180deg);
+}
+.simnote__button[aria-label='Dismiss'] {
+  opacity: 0;
+}
+.simnote:hover .simnote__button[aria-label='Dismiss'],
+.simnote__button[aria-label='Dismiss']:focus-visible {
+  opacity: 1;
+}
+.simnote__row {
+  display: flex;
+  gap: calc(12 * var(--dp));
+}
+.simnote__words {
+  flex: 1;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
-.simbanner__text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+.simnote__title {
+  font-weight: 600;
+}
+.simnote__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--note-soft);
+}
+.simnote__text.on {
+  white-space: pre-line;
+}
+.simnote__large {
+  flex: none;
+  width: calc(40 * var(--dp));
+  height: calc(40 * var(--dp));
+  object-fit: cover;
+  border-radius: calc(8 * var(--dp));
+}
+.simnote__picture {
+  display: block;
+  width: 100%;
+  max-height: calc(220 * var(--dp));
+  margin-top: calc(10 * var(--dp));
+  object-fit: cover;
+  border-radius: calc(14 * var(--dp));
+}
+/* The app's drawing has its own 16 x 12 dp of padding; the card's is enough. */
+.simnote__card {
+  display: block;
+  width: calc(100% + 20 * var(--dp));
+  margin: calc(-6 * var(--dp)) calc(-10 * var(--dp)) calc(-8 * var(--dp));
+}
+.simnote__bar {
+  position: relative;
+  display: block;
+  height: calc(5 * var(--dp));
+  margin: calc(9 * var(--dp)) 0 calc(5 * var(--dp));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--note-tint) 24%, transparent);
+}
+.simnote__bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--note-tint);
+  transition: width 0.3s ease-out;
+}
+.simnote__bar--busy {
   overflow: hidden;
 }
-.simbanner__close {
-  flex: none;
-  width: 26px;
-  color: var(--muted);
+.simnote__bar--busy > i {
+  width: 38%;
+  animation: simnote-busy 1.4s ease-in-out infinite;
+  animation-play-state: var(--nt-anim-state);
+}
+@keyframes simnote-busy {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(265%); }
+}
+.simnote__bar:has(.simnote__segments) {
+  height: calc(8 * var(--dp));
+  background: none;
+}
+.simnote__segments {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: calc(3 * var(--dp));
+  opacity: 0.32;
+}
+.simnote__segments.on {
+  opacity: 1;
+}
+.simnote__segments i {
+  flex-basis: 0;
+  border-radius: 999px;
+  background: var(--note-tint);
+}
+.simnote__bar b,
+.simnote__bar em {
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+}
+.simnote__bar b {
+  width: calc(8 * var(--dp));
+  height: calc(8 * var(--dp));
+  box-shadow: 0 0 0 calc(2 * var(--dp)) var(--note-bg);
+  background: var(--note-tint);
+}
+.simnote__bar em {
+  width: calc(14 * var(--dp));
+  height: calc(14 * var(--dp));
+  border: calc(3 * var(--dp)) solid var(--note-bg);
+  box-sizing: border-box;
+  background: var(--note-tint);
+  box-shadow: 0 0 0 calc(1 * var(--dp)) var(--note-tint);
+}
+.simnote__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(20 * var(--dp));
+  margin-top: calc(8 * var(--dp));
+}
+.simnote .simnote__actions button {
+  padding: calc(4 * var(--dp)) 0;
+  font-weight: 600;
+  color: var(--note-tint);
+}
+.simnote .simnote__actions button:hover {
+  text-decoration: underline;
+}
+@media (prefers-reduced-motion: reduce) {
+  .simnote,
+  .simnote__bar > i {
+    transition: none;
+  }
+  .simnote__bar--busy > i {
+    animation: none;
+    width: 100%;
+    opacity: 0.6;
+  }
 }
 
 /* ── Simulator node ────────────────────────────────────────────────────────────────────────

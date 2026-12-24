@@ -113,10 +113,9 @@ describe('nodes tree', () => {
 
 describe('notifications', () => {
   it('reads the list, without the pictures', () => {
-    const row = { key: '0|app|7|null|1', title: 'Ready', text: 'Tap', posted: 5, ongoing: false, headsUp: true, icon: 'iVBOR', actions: [] }
-    expect(parseNotifications(b64(JSON.stringify([row, { title: 'no key' }, null])))).toEqual([
-      { key: '0|app|7|null|1', title: 'Ready', text: 'Tap', posted: 5, ongoing: false }
-    ])
+    const row = { key: '0|app|7|null|1', title: 'Ready', text: 'Tap', posted: 5, when: 1700000000000, ongoing: false, headsUp: true, icon: 'iVBOR', actions: [] }
+    expect(parseNotifications(b64(JSON.stringify([row])))).toEqual([row])
+    expect(parseNotifications(b64('{}'))).toBeNull()
     expect(parseNotifications('W10=')).toEqual([])
     expect(parseNotifications('unknown op')).toBeNull()
   })

@@ -22,12 +22,12 @@ import {
   type SimDeviceInfo,
   type SimDevicesResult,
   type SimErrorCode,
-  type SimNotification,
   type SimReply,
   type SimScreenshotReply,
   type SimStatus,
   type SimViewOptions
 } from '../../shared/sim'
+import { toNotifications } from '../../shared/simNotifications'
 import { bootSimulatorHeadless, listSimulators } from '../run-service'
 import { platform } from '../platform'
 import { SimHelper, type HelperChild, type HelperEvent, type HelperExit, type HelperLaunch, type SpawnHelper } from './helper-process'
@@ -196,18 +196,6 @@ export function toDeviceInfo(raw: unknown): SimDeviceInfo | undefined {
     ...(typeof r.streaming === 'boolean' ? { streaming: r.streaming } : {}),
     ...(str(r.notice) ? { notice: str(r.notice) } : {})
   }
-}
-
-/** Text an app wrote, on its way to the renderer: only the known fields, bounded. */
-export function toNotifications(raw: unknown): SimNotification[] {
-  if (!Array.isArray(raw)) return []
-  const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
-  return raw.slice(0, 20).flatMap((r: Record<string, unknown> | null) => {
-    const key = str(r?.key, 400)
-    if (!r || !key) return []
-    const posted = typeof r.posted === 'number' && Number.isFinite(r.posted) ? r.posted : 0
-    return [{ key, title: str(r.title, 200), text: str(r.text, 400), posted, ongoing: r.ongoing === true }]
-  })
 }
 
 const FATAL_CODES: ReadonlySet<string> = new Set(['no-xcode', 'no-android-sdk', 'already-attached', 'device-not-found'])

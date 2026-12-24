@@ -89,9 +89,10 @@ import {
   screenCornerFraction,
   touchEdge
 } from '../lib/simPlatform'
-import { HOME_BOX, homeLabel, homeOf } from '../lib/simHome'
+import { HOME_BOX, homeLabel, homeOf, type BayItem } from '../lib/simHome'
+import { SimNotificationBay } from './SimNotificationBay'
 import { SimBanners, SimHomeScreen } from './SimHomeScreen'
-import { useSimHome, type SimBanner } from './useSimHome'
+import { useSimHome } from './useSimHome'
 import { createFramePump } from '../lib/simFramePump'
 import {
   SIM_BORDER_TOP,
@@ -161,6 +162,11 @@ function buttonIcon(name: SimButton, platform: SimPlatform): JSX.Element {
       return <svg {...ICON}><circle cx="8" cy="8" r="2" fill="currentColor" /></svg>
   }
 }
+const BELL_ICON = (
+  <svg {...ICON}>
+    <path d="M3 11.5h10L11.75 9.5V7a3.75 3.75 0 00-7.5 0v2.5zM6.75 13.5h2.5" {...stroke} />
+  </svg>
+)
 const SHOT_ICON = (
   <svg {...ICON}>
     <path d="M2.5 5.5V4a1.5 1.5 0 011.5-1.5h1.5M10.5 2.5H12A1.5 1.5 0 0113.5 4v1.5M13.5 10.5V12a1.5 1.5 0 01-1.5 1.5h-1.5M5.5 13.5H4A1.5 1.5 0 012.5 12v-1.5" {...stroke} />
@@ -210,6 +216,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   /** The app being started from the home screen, until it is up. */
   const [launching, setLaunching] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  const [bayOpen, setBayOpen] = useState(false)
   const [flash, setFlash] = useState('')
   const [bodySize, setBodySize] = useState<Box>({ width: 0, height: 0 })
   const [onScreen, setOnScreen] = useState(true)
@@ -542,11 +549,23 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
     }
     showHome(home)
   }
-  const openBanner = (b: SimBanner): void => {
-    dismiss(b.id)
+  const openNote = (b: BayItem): void => {
+    setBayOpen(false)
     if (b.app.udid !== udid) showApp(b.app)
     void sim.command(b.app.udid, { cmd: 'notification', op: 'open', key: b.note.key }).catch(() => undefined)
   }
+  const pressNote = async (b: BayItem, index: number): Promise<void> => {
+    const res = await sim.command(b.app.udid, { cmd: 'notification', op: 'action', key: b.note.key, index }).catch(() => null)
+    if (!res?.ok) say('That button did not work.')
+  }
+  // They leave the list when the app says they are gone, so it never shows one as dismissed that is not.
+  const dismissNotes = async (items: BayItem[]): Promise<void> => {
+    const res = await Promise.all(items.map((i) => sim.command(i.app.udid, { cmd: 'notification', op: 'dismiss', key: i.note.key }).catch(() => null)))
+    if (res.some((r) => !r?.ok)) say(items.length > 1 ? 'Some notifications could not be dismissed.' : 'It could not be dismissed.')
+  }
+  const bay = launcher.bay
+  const counts = new Map<string, number>()
+  for (const { app } of bay) counts.set(app.udid, (counts.get(app.udid) ?? 0) + 1)
   // An app opened from the home screen is still in the background: bring it back.
   const fromHome = savedHome ? udid : undefined
   useEffect(() => {
@@ -783,7 +802,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
           </svg>
         </button>
         {!editingTitle && <span className="term-node__spacer" />}
-        {buttonsFor(platform, udid ?? (atHome ? 'apksim:home' : undefined)).map((b) => (
+        {buttonsFor(platform, udid ?? (atHome ? 'apksim:home' : undefined), !!savedHome).map((b) => (
           <button
             key={b.name}
             className="term-node__refresh agentsim-node__tool nodrag"
@@ -795,6 +814,18 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
             {buttonIcon(b.name, platform)}
           </button>
         ))}
+        {savedHome && (
+          <button
+            className="term-node__refresh agentsim-node__tool simbell nodrag"
+            title={bay.length ? `Notifications (${bay.length})` : 'Notifications'}
+            aria-label="Notifications"
+            aria-expanded={bayOpen}
+            onClick={() => setBayOpen((o) => !o)}
+          >
+            {BELL_ICON}
+            {bay.length > 0 && <span className="simbell__count">{bay.length > 9 ? '9+' : bay.length}</span>}
+          </button>
+        )}
         <button
           className="term-node__refresh agentsim-node__tool nodrag"
           title="Screenshot — saves a PNG and copies its path"
@@ -842,6 +873,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
               <SimHomeScreen
                 apps={launcher.apps}
                 running={launcher.running}
+                counts={counts}
                 loading={!launcher.list}
                 problem={launcher.list && !launcher.list.ok ? launcher.list.hint ?? 'apksim cannot run here.' : undefined}
                 visible={onScreen && !documentHidden}
@@ -885,12 +917,30 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
             />
           )}
 
-          <SimBanners
-            banners={launcher.banners}
-            style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width }}
-            onOpen={openBanner}
-            onDismiss={dismiss}
-          />
+          {bayOpen && savedHome ? (
+            <SimNotificationBay
+              items={bay}
+              style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width, height: screenBox.height, borderRadius: radius, '--dp-wide': HOME_BOX[savedHome ?? 'phone'].width } as React.CSSProperties}
+              onOpen={openNote}
+              onAction={(item, i) => void pressNote(item, i)}
+              onDismiss={(items) => void dismissNotes(items)}
+              onClose={() => setBayOpen(false)}
+            />
+          ) : (
+            <SimBanners
+              banners={launcher.banners}
+              style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width, '--dp-wide': HOME_BOX[savedHome ?? 'phone'].width } as React.CSSProperties}
+              onOpen={(b) => {
+                dismiss(b.id)
+                openNote(b)
+              }}
+              onAction={(b, i) => {
+                dismiss(b.id)
+                void pressNote(b, i)
+              }}
+              onHide={dismiss}
+            />
+          )}
 
           {!isLive && !atHome && (
             <div className="agentsim-node__overlay">

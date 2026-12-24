@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { SimApp } from '@shared/sim'
+import { SimNoteCard, useSeconds } from './SimNoteCard'
 import type { SimBanner } from './useSimHome'
 
 /** The time, and one timer per minute while it is shown. */
@@ -25,6 +26,8 @@ export function SimAppIcon({ app }: { app: SimApp }) {
 export function SimHomeScreen(props: {
   apps: SimApp[]
   running: ReadonlySet<string>
+  /** How many notifications each app has, by id. */
+  counts: ReadonlyMap<string, number>
   /** Why no app can be started, or undefined. */
   problem?: string
   loading: boolean
@@ -45,6 +48,7 @@ export function SimHomeScreen(props: {
       <div className="simhome__apps">
         {props.apps.map((app) => {
           const up = props.running.has(app.udid)
+          const count = props.counts.get(app.udid) ?? 0
           return (
             <button
               key={app.udid}
@@ -57,7 +61,10 @@ export function SimHomeScreen(props: {
                 props.onMenu(app, e.clientX, e.clientY)
               }}
             >
-              <span className="simhome__icon"><SimAppIcon app={app} /></span>
+              <span className="simhome__tile">
+                <span className="simhome__icon"><SimAppIcon app={app} /></span>
+                {count > 0 && <span className="simhome__badge" aria-label={`${count} notifications`}>{count > 9 ? '9+' : count}</span>}
+              </span>
               <span className="simhome__name">{app.name}</span>
               <span className={`simhome__dot${up ? ' on' : ''}`} aria-hidden />
             </button>
@@ -75,22 +82,19 @@ export function SimHomeScreen(props: {
   )
 }
 
-export function SimBanners(props: { banners: SimBanner[]; style: React.CSSProperties; onOpen: (b: SimBanner) => void; onDismiss: (id: number) => void }) {
+export function SimBanners(props: {
+  banners: SimBanner[]
+  style: React.CSSProperties
+  onOpen: (b: SimBanner) => void
+  onAction: (b: SimBanner, index: number) => void
+  onHide: (id: number) => void
+}) {
+  const now = useSeconds(props.banners.length > 0)
   if (!props.banners.length) return null
   return (
     <div className="simbanners nodrag" style={props.style} role="status" aria-live="polite">
       {props.banners.map((b) => (
-        <div key={b.id} className="simbanner">
-          <button className="simbanner__open" onClick={() => props.onOpen(b)}>
-            <span className="simbanner__icon"><SimAppIcon app={b.app} /></span>
-            <span className="simbanner__words">
-              <span className="simbanner__app">{b.app.name}</span>
-              {b.note.title && <span className="simbanner__title">{b.note.title}</span>}
-              {b.note.text && <span className="simbanner__text">{b.note.text}</span>}
-            </span>
-          </button>
-          <button className="simbanner__close" aria-label="Hide" title="Hide" onClick={() => props.onDismiss(b.id)}>×</button>
-        </div>
+        <SimNoteCard key={b.id} headsUp app={b.app} note={b.note} now={now} onOpen={() => props.onOpen(b)} onAction={(i) => props.onAction(b, i)} onDismiss={() => props.onHide(b.id)} />
       ))}
     </div>
   )
