@@ -350,6 +350,7 @@ export function buildStubApi(): Omit<
           message: 'The simulator node runs in the desktop app on macOS.'
         }),
       devices: () => Promise.resolve({ devices: [] }),
+      apps: () => Promise.resolve({ apps: [], ok: false }),
       attach: () =>
         Promise.resolve({
           phase: 'error' as const,

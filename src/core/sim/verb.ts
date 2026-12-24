@@ -21,6 +21,7 @@
  */
 import {
   APKSIM_SCREENS,
+  apksimDevice,
   isApksim,
   isApksimScreen,
   SIM_BUTTONS,
@@ -1208,7 +1209,7 @@ export function parseOpenSimulatorArgs(args: Record<string, string>): OpenSimula
     if (!isApksimScreen(args.profile)) {
       return { error: `open-simulator: --profile must be ${APKSIM_SCREENS.join(', ')}, a device name such as galaxy-s25, or a size such as 1200x1920px@320dpi` }
     }
-    call.profile = args.profile
+    call.profile = apksimDevice(args.profile)?.screen ?? args.profile
   }
   return call
 }
@@ -1245,7 +1246,7 @@ export function openSimulatorDocLines(): string[] {
     '  `--group` places it in a group frame of the project on screen. A malformed `--udid` is refused.',
     '  The reply names the node id and the bound device; then `sim` works with no flag.',
     '  apksim (Apple silicon Macs) starts ONE Android app in a second or two with no emulator: `--apk /abs/app.apk` runs it',
-    '  (again = replace and restart, app data kept), under the name `--udid apksim:<name>` or one made from the file.',
+    '  (again = replace and restart, app data kept), under the name `--udid apksim:<name>` or one made from the file (and `nexus-7`).',
     `  \`--profile ${APKSIM_SCREENS.join('|')}\`, a device name or a size such as \`1200x1920px@320dpi\` sets the screen. Every \`sim\` verb`,
     '  works, labels of Flutter apps included; `--press recents` brings the app back from the home screen. No Bluetooth,',
     '  camera or Play Services, and no Maestro: use an emulator for those.',

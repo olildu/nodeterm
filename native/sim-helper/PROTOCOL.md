@@ -143,6 +143,8 @@ Differences, all MEASURED on emulator 36.6.11 (API 30 Nexus 7, API 30 Pixel):
 * **Exit codes**: 3 already attached, 4 not an AVD / malformed id, 5 no Android SDK (`no-android-sdk`).
 * `list` → `{devices: [{udid, name, runtime ("Android 11"), state, deviceType, serial?}], apksim: {ok, hint?}}`: one
   row per AVD (`emulator -list-avds`) and per app nodeterm ran with apksim; `hint` says how to install apksim.
+* `apps` → `{apps: [{udid, name, screen, running, icon?}], apksim: {ok, hint?}}`: the apksim home screens. `icon` is a
+  base64 PNG, there once the app has run.
 
 ## apksim (`android-helper attach apksim:<name>`)
 
@@ -156,7 +158,12 @@ One Android app as a Mac process (https://apksim.dev, Apple silicon), behind the
   remembered. `boot-failed` carries apksim's own reason, also when a running app ends by itself with an error.
 * **Frames**: `stream <quality> bars` turns a connection into JPEG frames, sent only when the picture changes, forwarded
   as they are. `viewport w h` scales by whole factors only, so a frame is never smaller than asked, often larger. 60 fps
-  while scrolling at 822x1782, ~4 ms from presented to stdout. The app is capped at 60 fps (`maxfps`).
+  while scrolling at 822x1782, ~4 ms from presented to stdout. An app nodeterm started is capped at 60 fps (`maxfps`);
+  one started elsewhere with a `nodeterm:` owner keeps its rate, and closing its node never quits it.
+* **Launcher**: `close` ends the app and keeps the helper (`quit` ends both); `notification` with `op` (`open`,
+  `dismiss`) and `key`. Events: `notifications` `{items: [{key, title, text, posted, ongoing}]}`, first when the app is up,
+  then on every change (asked once a second); `app-info` when its icon and name were saved.
+* **Which apksim**: `NODETERM_APKSIM` (a full path), else the installed one.
 * **Input**: under 1 ms per touch. `text` is `type64`, never the clipboard; apksim logs its length, not the text. `key`
   presses and releases on `down`; Escape is Back, Cmd is Ctrl. Buttons: back, home, recents (brings the app back),
   volup, voldown. After Back or Home, a tap on the home screen brings the app back.

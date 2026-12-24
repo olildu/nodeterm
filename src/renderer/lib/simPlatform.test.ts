@@ -118,18 +118,18 @@ describe('pickerRows', () => {
 })
 
 describe('apksim', () => {
-  const inst = { udid: 'apksim:calc', name: 'Calculator (calc)', runtime: 'apksim', booted: true, platform: 'android' as const }
+  const inst = { udid: 'apksim:calc', name: 'Calculator (calc)', runtime: 'apksim', booted: true, platform: 'android' as const, deviceType: '1200x1920px@320dpi' }
   const rows = (o: Partial<Parameters<typeof pickerRows>[0]>) => pickerRows({ devices: [], current: undefined, availability: { ok: true, platforms: { ios: true, android: true } }, ...o })
 
-  it('gets its own section, apart from the emulators, with a row to run an APK', () => {
+  it('gets its own section: the two home screens, then only the apps that are on neither', () => {
     const avd = { udid: 'android:Pixel_6', name: 'Pixel 6', runtime: 'Android 14', booted: false, platform: 'android' as const }
-    expect(rows({ devices: [inst, avd], apksim: { ok: true } }).map((r) => r.label)).toEqual([
-      'Android emulators', 'Pixel 6 · Android 14', APKSIM_LABEL, 'Calculator (calc) · apksim · running', 'Run an APK…'
+    expect(rows({ devices: [inst, { ...inst, udid: 'apksim:fold', name: 'Fold', deviceType: 'foldable' }, avd], home: 'phone', apksim: { ok: true } }).map((r) => r.label)).toEqual([
+      'Android emulators', 'Pixel 6 · Android 14', APKSIM_LABEL, '✓ Phone', 'Nexus 7', 'Fold · foldable · running'
     ])
   })
   it('stays visible but off, with the install command, when apksim is missing', () => {
-    const last = rows({ apksim: { ok: false, hint: 'brew install' } }).at(-1)
-    expect(last).toMatchObject({ kind: 'run-apk', disabled: true, hint: 'brew install' })
+    const off = rows({ apksim: { ok: false, hint: 'brew install' } }).filter((r) => r.kind === 'home')
+    expect(off).toMatchObject(['phone', 'nexus-7'].map((screen) => ({ screen, disabled: true, hint: 'brew install' })))
   })
   it('offers every button but power', () => {
     expect(buttonsFor('android', 'apksim:calc').map((b) => b.name)).toEqual(['back', 'home', 'recents', 'voldown', 'volup'])

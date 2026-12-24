@@ -676,3 +676,27 @@ describe('parseAndroidList', () => {
     expect(parseAndroidList('nope').error).toMatch(/unreadable/)
   })
 })
+
+describe('the apksim home screens', () => {
+  it('takes the apps of the two screens, and only a real picture as an icon', async () => {
+    const { parseApps } = await import('./service')
+    const out = parseApps(JSON.stringify({ apksim: { ok: true }, apps: [
+      { udid: 'apksim:a', name: 'Notes', screen: 'phone', running: true, icon: 'iVBORw0KGgo=' },
+      { udid: 'apksim:b', name: 'Panel', screen: '1200x1920px@320dpi', running: false, icon: '"><script>' },
+      { udid: 'apksim:c', name: 'Wide', screen: 'tablet', running: false },
+      { udid: 'android:Nexus_7', name: 'No', screen: 'phone' }, null
+    ] }))
+    expect(out).toEqual({ ok: true, apps: [
+      { udid: 'apksim:a', name: 'Notes', screen: 'phone', running: true, icon: 'data:image/png;base64,iVBORw0KGgo=' },
+      { udid: 'apksim:b', name: 'Panel', screen: 'nexus-7', running: false }
+    ] })
+    expect(parseApps('oops')).toMatchObject({ ok: false, apps: [] })
+  })
+  it('bounds what an app wrote in a notification', async () => {
+    const { toNotifications } = await import('./service')
+    expect(toNotifications([{ key: 'k', title: 'x'.repeat(999), posted: 'no', html: '<b>' }, null, {}])).toEqual([
+      { key: 'k', title: 'x'.repeat(200), text: '', posted: 0, ongoing: false }
+    ])
+    expect(toNotifications('x')).toEqual([])
+  })
+})

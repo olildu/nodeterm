@@ -8073,6 +8073,26 @@ deadlocked, which could not read Flutter labels, and which had no stream (the pi
 - **An APK path comes from the user or a verified agent, never from a project file**: starting one runs its native
   code as a Mac process. `project.json` holds only the name, and Boot starts what is saved HERE. The renderer never
   sends a path (`sim:run-apk` opens the dialog in main).
+- **Phone and Nexus 7 are HOME SCREENS** (`APKSIM_DEVICES` in `shared/sim.ts`, `lib/simHome.ts`, `nodes/SimHomeScreen.tsx`,
+  `nodes/useSimHome.ts`). apksim is one process per app and has no device to boot, so the home screen is nodeterm's own
+  drawing: `simHome` set and no `simUdid` = at home; opening an app only sets `simUdid`, so agents and links see an
+  ordinary device (and none while the node is at home). An app belongs to the screen it was started on; one on any other
+  screen (`--profile tablet`) is listed in the picker instead. Agents still spell the screens `--profile phone|nexus-7`.
+  A Nexus 7 run gets `-nexus-7` on its made-up name, so both screens can be up at once; the phone name has no suffix, or
+  apps saved before this would lose their data. The dialog path always sends the screen, because the helper otherwise
+  reuses the last one.
+- **The node holds a second, `off` view of every running app of its home screen** (`<node id>.home`). Core stops an app
+  nobody watches, and any of them may notify. That view must ACK frames too: core waits for one ack per view, so without
+  it the app in front stalls. Leaving an app sends it Home (Android tells it to stop, so background work and
+  notifications behave), opening it again sends `recents`.
+- **Notifications are polled** (`notifications shell`, once a second, ~5 ms), not listened for: apksim says "changed"
+  only on the output of the process that started it. A banner is for a new or re-posted one; an ongoing one (timer) only
+  the first time. They reach the node as `SimStatus.notifications`, bounded in core (an app wrote the text).
+- **`close` ends the app and keeps the helper; `quit` ends both.** Icons and names are saved beside the APK at each start
+  (`icon.png`, `info.json` `label`); an app that never ran shows a letter. They come from `android-helper apps`, apart
+  from `list`, which waits for the SDK and simctl.
+- **Settings → Behavior → "apksim to use"** (`apksimPath`) reaches the helper as `NODETERM_APKSIM`. It never falls back to
+  the installed one, and sets `APKSIM_HOME`, because a source build otherwise keeps runs and app data in its checkout.
 - **A control command is split at spaces**: text goes as `type64`, and a screenshot path must have none.
 - **Limits, stated**: Apple silicon only; no power button, Bluetooth, camera, Play Services or Maestro, and no adb
   serial in the device list (apksim can open an adb port; nodeterm does not ask for one).

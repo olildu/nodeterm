@@ -392,6 +392,7 @@ import { registerRunConfigIpc, stopAllRunWatches } from '../core/run-service'
 import { disposeSim, registerSimIpc } from '../core/sim/service'
 import { createOpenSimulatorPrep, createSimControl } from '../core/sim/control'
 import { apksimIdForApk } from '../core/sim/apksim-id'
+import { apksimDevice } from '../shared/sim'
 import { FLOW_YAML_MAX_BYTES } from '../core/sim/flow-yaml'
 import { createSimLinkLedger } from '../core/sim/links'
 import { canContextLink } from '../shared/agents/config'
@@ -1777,16 +1778,19 @@ app.whenReady().then(async () => {
   registerWallpaperIpc(settingsStore)
   registerRunConfigIpc()
   // The simulator node's host side (macOS only; the Server Edition deliberately does not register it).
-  const simService = registerSimIpc()
+  const simService = registerSimIpc({ apksimPath: () => settingsStore.get().apksimPath ?? '' })
   dropSimSender = (id) => simService.dropSender(id)
   // The path comes from the file dialog here, never from the renderer: starting an APK runs its code.
-  ipcMain.handle(IPC.simRunApk, async () => {
+  ipcMain.handle(IPC.simRunApk, async (_e, key: unknown) => {
+    const device = apksimDevice(key)
+    if (!device) return { ok: false, error: 'Unknown screen.' }
     const picked = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Android app', extensions: ['apk'] }] })
     const apk = picked.canceled ? undefined : picked.filePaths[0]
     if (!apk) return { ok: false }
-    const udid = apksimIdForApk(apk)
-    const res = await simService.boot(udid, { apk })
-    return res.ok ? { ok: true, udid, name: basename(apk) } : { ok: false, error: res.error ?? 'apksim could not start the app.' }
+    const udid = apksimIdForApk(apk, device.screen)
+    // Always named, phone too: the helper otherwise keeps the screen of this app's last run.
+    const res = await simService.boot(udid, { apk, profile: device.screen })
+    return res.ok ? { ok: true, udid, name: device.key === 'phone' ? basename(apk) : `${basename(apk)} (${device.label})` } : { ok: false, error: res.error ?? 'apksim could not start the app.' }
   })
   registerSimulatorIpc()
   // A node of an SSH project would show THIS machine's devices inside another machine's project.

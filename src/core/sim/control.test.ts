@@ -487,6 +487,16 @@ describe('open-simulator prep', () => {
       expect(await id('/a/app-release.apk')).not.toBe(await id('/b/app-release.apk'))
       expect(await id('/a/-- weird näme.apk')).toMatch(/^apksim:[A-Za-z0-9][A-Za-z0-9._-]+$/)
     })
+    it('runs one APK on a Nexus 7 beside the phone, however that screen is spelled', async () => {
+      const phone = await run({ apk: '/a/app.apk', profile: 'phone' })
+      const phoneId = (await run({ apk: '/a/app.apk' })).out as { args: { udid: string } }
+      expect(phone.out).toEqual(phoneId)
+      for (const profile of ['nexus-7', '1200x1920px@320dpi']) {
+        const { out, boot } = await run({ apk: '/a/app.apk', profile })
+        expect(out).toEqual({ args: { udid: `${phoneId.args.udid}-nexus-7` } })
+        expect(boot).toHaveBeenCalledWith(`${phoneId.args.udid}-nexus-7`, { apk: '/a/app.apk', profile: '1200x1920px@320dpi' })
+      }
+    })
     it('says how to install apksim, reports a failed start, and refuses bad flags', async () => {
       expect((await run({ udid: 'apksim:calc' }, { ok: false })).out).toMatchObject({ ok: false, error: expect.stringContaining('brew install it') })
       expect((await run({ apk: '/a/x.apk' }, { boot: { ok: false, error: 'no' } })).out).toMatchObject({ ok: false, error: 'sim-boot-failed: no' })

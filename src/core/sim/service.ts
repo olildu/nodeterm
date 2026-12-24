@@ -4,13 +4,17 @@ import path from 'node:path'
 import { IPC } from '../../shared/ipc'
 import {
   SIM_QUALITY,
+  apksimDevice,
   combineSimViews,
   isApksim,
   isQuietEligible,
+  normalizeSimName,
   normalizeSimUdid,
   normalizeSimViewOptions,
   sanitizeSimCommand,
   simPlatformOf,
+  type SimApp,
+  type SimAppsResult,
   type SimAvailability,
   type SimBootOptions,
   type SimPlatform,
@@ -18,6 +22,7 @@ import {
   type SimDeviceInfo,
   type SimDevicesResult,
   type SimErrorCode,
+  type SimNotification,
   type SimReply,
   type SimScreenshotReply,
   type SimStatus,
@@ -107,6 +112,7 @@ export interface SimServiceDeps {
     /** How to start the helper, or null when this build has none. */
     launch: () => HelperLaunch | null
     listDevices: () => Promise<SimDevicesResult>
+    listApps?: () => Promise<SimAppsResult>
     graceMs?: number
   }
   spawn: SpawnHelper
@@ -190,6 +196,18 @@ export function toDeviceInfo(raw: unknown): SimDeviceInfo | undefined {
     ...(typeof r.streaming === 'boolean' ? { streaming: r.streaming } : {}),
     ...(str(r.notice) ? { notice: str(r.notice) } : {})
   }
+}
+
+/** Text an app wrote, on its way to the renderer: only the known fields, bounded. */
+export function toNotifications(raw: unknown): SimNotification[] {
+  if (!Array.isArray(raw)) return []
+  const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+  return raw.slice(0, 20).flatMap((r: Record<string, unknown> | null) => {
+    const key = str(r?.key, 400)
+    if (!r || !key) return []
+    const posted = typeof r.posted === 'number' && Number.isFinite(r.posted) ? r.posted : 0
+    return [{ key, title: str(r.title, 200), text: str(r.text, 400), posted, ongoing: r.ongoing === true }]
+  })
 }
 
 const FATAL_CODES: ReadonlySet<string> = new Set(['no-xcode', 'no-android-sdk', 'already-attached', 'device-not-found'])
@@ -408,6 +426,13 @@ export function createSimService(deps: SimServiceDeps) {
         }
         return
       }
+      case 'notifications':
+        entry.status = { ...entry.status, notifications: toNotifications(ev.items) }
+        pushStatus(entry)
+        return
+      case 'app-info': // its icon or name was saved: whoever lists apps looks again
+        pushStatus(entry)
+        return
       case 'error': {
         const code = typeof ev.code === 'string' ? ev.code : 'setup-failed'
         const message = typeof ev.message === 'string' && ev.message ? ev.message.slice(0, 300) : code
@@ -880,6 +905,7 @@ export function createSimService(deps: SimServiceDeps) {
   return {
     availability,
     devices: listAll,
+    apps: async (): Promise<SimAppsResult> => (await deps.android?.listApps?.()) ?? { apps: [], ok: false },
     attach,
     detach,
     dropSender,
@@ -969,7 +995,29 @@ export function parseAndroidList(stdout: string): SimDevicesResult {
   return { devices, ...apksim }
 }
 
-export function registerSimIpc(): SimService {
+/** android-helper's `apps` mode → the home screens' apps. An app on another screen is on neither, so it is left out. */
+export function parseApps(stdout: string): SimAppsResult {
+  let body: { apps?: unknown; apksim?: { ok?: unknown; hint?: unknown } }
+  try {
+    body = JSON.parse(stdout) as typeof body
+  } catch {
+    return { apps: [], ok: false, hint: 'The app list could not be read.' }
+  }
+  const apps: SimApp[] = []
+  for (const r of Array.isArray(body?.apps) ? (body.apps as Record<string, unknown>[]) : []) {
+    const udid = normalizeSimUdid(r?.udid)
+    const screen = apksimDevice(r?.screen)?.key
+    const name = normalizeSimName(r?.name)
+    if (!udid || !isApksim(udid) || !screen || !name) continue
+    const icon = typeof r.icon === 'string' && r.icon.length < 400_000 && /^[A-Za-z0-9+/]+=*$/.test(r.icon) ? `data:image/png;base64,${r.icon}` : undefined
+    apps.push({ udid, name, screen, running: r.running === true, ...(icon ? { icon } : {}) })
+  }
+  const hint = body?.apksim?.hint
+  return { apps, ok: body?.apksim?.ok === true, ...(typeof hint === 'string' ? { hint: hint.slice(0, 200) } : {}) }
+}
+
+/** `apksimPath`: the apksim chosen in Settings, '' for the installed one. */
+export function registerSimIpc(opts: { apksimPath?: () => string } = {}): SimService {
   const p = platform()
   // The Android helper is a script for Electron's own Node. In a packaged build it resolves `sharp`
   // from the app (inside app.asar, unpacked); in dev, from the repo next to resources/bin.
@@ -979,6 +1027,8 @@ export function registerSimIpc(): SimService {
     const env: Record<string, string> = {}
     for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v
     env.ELECTRON_RUN_AS_NODE = '1'
+    const apksim = opts.apksimPath?.().trim()
+    if (apksim) env.NODETERM_APKSIM = apksim
     if (p.resourcesPath) env.NODETERM_REQUIRE_FROM = path.join(p.resourcesPath, 'app.asar', 'package.json')
     return { bin: process.execPath, args: [script], env }
   }
@@ -1009,6 +1059,14 @@ export function registerSimIpc(): SimService {
           execFile(l.bin, [...(l.args ?? []), 'list'], { env: l.env, timeout: 20_000, encoding: 'utf8' }, (err, stdout) => {
             resolve(err ? { devices: [], error: `Could not list Android emulators: ${err.message}` } : parseAndroidList(stdout))
           })
+        }),
+      listApps: () =>
+        new Promise<SimAppsResult>((resolve) => {
+          const l = androidLaunch()
+          if (!l) return resolve({ apps: [], ok: false, hint: 'This build has no Android helper.' })
+          execFile(l.bin, [...(l.args ?? []), 'apps'], { env: l.env, timeout: 10_000, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
+            resolve(err ? { apps: [], ok: false, hint: `Could not list the apps: ${err.message}`.slice(0, 200) } : parseApps(stdout))
+          })
         })
     },
     send: (id, channel, ...args) => p.sendTo(id, channel, ...args),
@@ -1016,6 +1074,7 @@ export function registerSimIpc(): SimService {
   })
   p.handle(IPC.simAvailability, () => service.availability())
   p.handle(IPC.simDevices, () => service.devices())
+  p.handle(IPC.simApps, () => service.apps())
   p.handleWithSender(IPC.simAttach, (sender, udid, viewerId, view) => service.attach(sender, udid, viewerId, view))
   p.onWithSender(IPC.simDetach, (sender, udid, viewerId) => service.detach(sender, udid, viewerId))
   p.onWithSender(IPC.simView, (sender, udid, viewerId, view) => service.setView(sender, udid, viewerId, view))

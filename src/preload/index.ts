@@ -616,11 +616,12 @@ const api: NodeTerminalApi = {
   sim: {
     availability: () => ipcRenderer.invoke(IPC.simAvailability),
     devices: () => ipcRenderer.invoke(IPC.simDevices),
+    apps: () => ipcRenderer.invoke(IPC.simApps),
     attach: (udid, viewerId, view) => ipcRenderer.invoke(IPC.simAttach, udid, viewerId, view),
     detach: (udid, viewerId) => ipcRenderer.send(IPC.simDetach, udid, viewerId),
     setView: (udid, viewerId, view) => ipcRenderer.send(IPC.simView, udid, viewerId, view),
     boot: (udid) => ipcRenderer.invoke(IPC.simBoot, udid),
-    runApk: () => ipcRenderer.invoke(IPC.simRunApk),
+    runApk: (device) => ipcRenderer.invoke(IPC.simRunApk, device),
     command: (udid, cmd) => ipcRenderer.invoke(IPC.simCommand, udid, cmd),
     screenshot: (udid) => ipcRenderer.invoke(IPC.simScreenshot, udid),
     input: (udid, cmd) => ipcRenderer.send(IPC.simInput, udid, cmd),

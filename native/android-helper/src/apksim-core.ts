@@ -61,7 +61,7 @@ export function startFailure(output: string): string {
 
 /** `device` answers `phone 411x891 dp (822x1782 px); presets: …`. */
 export function parseDevice(reply: string): { width: number; height: number; scale: number } | null {
-  const m = /(\d+)x(\d+) dp \((\d+)x(\d+) px\)/.exec(reply)
+  const m = /(\d+)x(\d+) dp (?:@[\d.]+ )?\((\d+)x(\d+) px\)/.exec(reply)
   if (!m) return null
   const [dw, dh, width, height] = m.slice(1).map(Number)
   if (!dw || !dh || !width || !height) return null
@@ -69,6 +69,38 @@ export function parseDevice(reply: string): { width: number; height: number; sca
   const ratio = dh >= dw ? height / dh : width / dw
   return { width, height, scale: Math.round(ratio * 160) / 160 }
 }
+
+export interface AppNotification {
+  key: string
+  title: string
+  text: string
+  /** When it was posted or last updated, on the app's own clock. */
+  posted: number
+  /** A foreground service's or a progress row: it is updated in place, so an update is no news. */
+  ongoing: boolean
+}
+
+/** `notifications shell`: base64 of a JSON list, newest first. The pictures in it are left out. */
+export function parseNotifications(reply: string): AppNotification[] | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(Buffer.from(reply, 'base64').toString('utf8'))
+  } catch {
+    return null
+  }
+  if (!Array.isArray(raw)) return null
+  const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '')
+  return raw.slice(0, 20).flatMap((r: Record<string, unknown> | null) => {
+    const key = str(r?.key, 400)
+    if (!r || !key) return []
+    return [{
+      key, title: str(r.title, 200), text: str(r.text, 400), posted: Number(r.posted) || 0, ongoing: r.ongoing === true
+    }]
+  })
+}
+
+/** A key goes into a control command, which is split at spaces and ends at a newline. */
+export const sendableKey = (key: string): boolean => /^\S{1,400}$/.test(key)
 
 /** Replies are one line; these are the ones that say no. */
 export const isRefusal = (reply: string): boolean => /^(error:|unknown |usage:|not found)/i.test(reply)

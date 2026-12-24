@@ -105,6 +105,10 @@ const ROWS = {
     title: 'Worktree path template',
     keywords: ['worktree', 'git', 'path', 'folder', 'repo', 'branch', 'template']
   },
+  apksimPath: {
+    title: 'apksim to use',
+    keywords: ['apksim', 'android', 'simulator', 'emulator', 'apk', 'path', 'phone', 'nexus']
+  },
   wheelZoom: { title: 'Scroll wheel zooms', keywords: ['zoom', 'wheel', 'scroll', 'mouse', 'pan'] },
   wheelZoomSpeed: {
     title: 'Wheel zoom speed',
@@ -436,6 +440,21 @@ export function BehaviorSection({ isActive }: { isActive: boolean }): React.JSX.
               placeholder={DEFAULT_WORKTREE_PATH_TEMPLATE}
               value={settings.worktreePathTemplate}
               onChange={(e) => update({ worktreePathTemplate: e.target.value })}
+            />
+          }
+        />
+      </SearchableRow>
+      <SearchableRow {...ROWS.apksimPath}>
+        <FieldRow
+          label="apksim to use"
+          description="Runs Android apps in Simulator nodes. Leave empty for the installed one, or give the full path of your own build. Applies to apps started from now on."
+          control={
+            <Input
+              className="w-80 font-mono"
+              aria-label="apksim to use"
+              placeholder="/opt/homebrew/bin/apksim"
+              value={settings.apksimPath}
+              onChange={(e) => update({ apksimPath: e.target.value })}
             />
           }
         />

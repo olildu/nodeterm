@@ -1,6 +1,9 @@
 import {
+  APKSIM_DEVICES,
+  apksimDevice,
   isApksim,
   simPlatformOf,
+  type ApksimDeviceKey,
   type SimAvailability,
   type SimButton,
   type SimDeviceEntry,
@@ -101,14 +104,14 @@ export function bootingDetail(platform: SimPlatform, udid?: string): string | un
 }
 
 export const APKSIM_LABEL = 'Apps without an emulator (apksim)'
-export const APKSIM_LIMITS = 'Runs one app, with no emulator. No Bluetooth, camera or Play Services: use an emulator for those.'
+export const APKSIM_LIMITS = 'Runs apps with no emulator. No Bluetooth, camera or Play Services: use an emulator for those.'
 
 export type PickerRow =
   | { kind: 'label'; label: string }
   | { kind: 'device'; device: SimDeviceEntry; label: string; current: boolean }
   | { kind: 'empty'; label: string }
-  /** Pick an APK and run it in apksim. `hint` = what apksim cannot do, or why the row is off. */
-  | { kind: 'run-apk'; label: string; hint: string; disabled?: boolean }
+  /** An apksim device: its home screen, where its apps are. `hint` = what apksim cannot do, or why the row is off. */
+  | { kind: 'home'; label: string; hint: string; screen: ApksimDeviceKey; disabled?: boolean }
 
 /**
  * The device picker's rows. iOS-only hosts get the flat list they always had; once an Android
@@ -118,19 +121,24 @@ export type PickerRow =
 export function pickerRows(input: {
   devices: SimDeviceEntry[]
   current: string | undefined
+  /** The home screen this node is on. */
+  home?: ApksimDeviceKey
   error?: string
   availability: SimAvailability | null
   apksim?: SimDevicesResult['apksim']
 }): PickerRow[] {
-  const { devices, current, error, availability, apksim } = input
+  const { devices, current, home, error, availability, apksim } = input
   const apksimRows = (rows: PickerRow[]): PickerRow[] =>
     apksim
       ? [
           { kind: 'label', label: APKSIM_LABEL },
-          ...rows,
-          apksim.ok
-            ? { kind: 'run-apk', label: 'Run an APK…', hint: APKSIM_LIMITS }
-            : { kind: 'run-apk', label: 'Run an APK… (apksim not installed)', disabled: true, hint: apksim.hint ?? 'apksim cannot run here.' }
+          ...APKSIM_DEVICES.map((d): PickerRow => {
+            const label = `${home === d.key ? '✓ ' : ''}${d.label}`
+            return apksim.ok
+              ? { kind: 'home', screen: d.key, label, hint: APKSIM_LIMITS }
+              : { kind: 'home', screen: d.key, label: `${label} (apksim cannot start)`, disabled: true, hint: apksim.hint ?? 'apksim cannot run here.' }
+          }),
+          ...rows
         ]
       : rows
   if (devices.length === 0) {
@@ -143,16 +151,19 @@ export function pickerRows(input: {
         : 'No iOS simulators found'
     return [{ kind: 'empty', label: error || none }, ...apksimRows([])]
   }
+  // An apksim app says its screen; its section already says apksim.
+  const about = (d: SimDeviceEntry): string => (isApksim(d.udid) && d.deviceType ? (apksimDevice(d.deviceType)?.label ?? d.deviceType) : d.runtime)
   const row = (d: SimDeviceEntry): PickerRow => ({
     kind: 'device',
     device: d,
     current: d.udid === current,
-    label: `${d.udid === current ? '✓ ' : ''}${d.name} · ${d.runtime}${d.booted ? ' · running' : ''}`
+    label: `${d.udid === current ? '✓ ' : ''}${d.name} · ${about(d)}${d.booted ? ' · running' : ''}`
   })
   const platformOf = (d: SimDeviceEntry): SimPlatform => d.platform ?? simPlatformOf(d.udid)
   const ios = devices.filter((d) => platformOf(d) === 'ios')
   const android = devices.filter((d) => platformOf(d) === 'android' && !isApksim(d.udid))
-  const instances = devices.filter((d) => isApksim(d.udid))
+  // Apps on a Phone or Nexus 7 screen are on that home screen; here only what has no other way in.
+  const instances = devices.filter((d) => isApksim(d.udid) && !apksimDevice(d.deviceType))
   if (android.length === 0 && instances.length === 0 && !apksim) return ios.map(row)
   return [
     ...(ios.length ? [{ kind: 'label' as const, label: 'iOS simulators' }, ...ios.map(row)] : []),

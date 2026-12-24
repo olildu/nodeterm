@@ -5,6 +5,7 @@
  *
  *   android-helper --version
  *   android-helper list                     → JSON {devices: [{udid, name, runtime, state, deviceType}], apksim: {ok, hint?}}
+ *   android-helper apps                     → JSON {apps: [{udid, name, screen, running, icon?}], apksim: {ok, hint?}}
  *   android-helper attach android:<avd>     → the protocol on stdin/stdout
  *   android-helper attach apksim:<name>   → the same, for an apksim app (apksim.ts)
  *
@@ -59,7 +60,7 @@ import {
 import { hitTest, parseDump, stripChildren } from './uiautomator'
 import { encodeWait } from './pacing'
 import { CmdError, MSG_FRAME, MSG_IMAGE, clamp, event, log, releaseLock, sendJson, sharp, sleep, takeLock, writeMsg } from './wire'
-import { attachApksim, apksimAvailability, isApksimId, listApksim } from './apksim'
+import { attachApksim, apksimAvailability, isApksimId, listApksim, listApps } from './apksim'
 
 const VERSION = 'android-helper 0.1'
 
@@ -82,6 +83,13 @@ async function listMode(): Promise<number> {
   process.stdout.write(
     JSON.stringify({ devices: [...avds, ...(found.ok ? listApksim() : [])], apksim: found.ok ? { ok: true } : found }) + '\n'
   )
+  return 0
+}
+
+/** The apksim home screens. Apart from `list`, which waits for the Android SDK and iOS and has no use for icons. */
+function appsMode(): number {
+  const found = apksimAvailability()
+  process.stdout.write(JSON.stringify({ apps: listApps(), apksim: found.ok ? { ok: true } : found }) + '\n')
   return 0
 }
 
@@ -963,6 +971,8 @@ async function main(): Promise<void> {
     process.exit(0)
   }
   if (mode === 'list') process.exit(await listMode())
+  // Not process.exit: the icons make this longer than a pipe holds, and exiting would cut it off.
+  if (mode === 'apps') return void appsMode()
   if (mode === 'attach' && arg) {
     const code = isApksimId(arg) ? attachApksim(arg) : await attachMode(arg)
     if (code !== null) process.stdout.write('', () => process.exit(code))

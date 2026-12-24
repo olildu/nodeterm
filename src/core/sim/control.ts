@@ -950,7 +950,7 @@ export function createOpenSimulatorPrep(
     if ('error' in call) return fail(call.error)
     const avail = deps.service.availability()
     if (!avail.ok) return fail(`sim-unavailable: ${avail.message}`)
-    if (call.apk) call.udid ??= apksimIdForApk(call.apk)
+    if (call.apk) call.udid ??= apksimIdForApk(call.apk, call.profile)
     const found = await deps.service.devices()
     if (isApksim(call.udid) && found.apksim?.ok !== true) {
       return fail(`sim-unavailable: apksim cannot run here. ${found.apksim?.hint ?? ''}`.trim())

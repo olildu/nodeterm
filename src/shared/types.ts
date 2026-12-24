@@ -690,6 +690,8 @@ export interface CanvasNodeState {
   simUdid?: string
   /** simulator-only: the device's name when it was picked. Display only; the UDID is the identity. */
   simName?: string
+  /** simulator-only: the apksim home screen this node is (`phone`, `nexus-7`). With no `simUdid` it shows its icons. */
+  simHome?: string
   // editor / diff
   filePath?: string
   /**
@@ -2125,6 +2127,8 @@ export interface Settings {
    *  (another node, the empty canvas, a field). Machine-local, Settings → Behavior. Decisions live
    *  in `renderer/lib/terminalFocusMode.ts`. */
   terminalFocusFollowsPointer: boolean
+  /** The apksim to start Android apps with: a full path, '' = the installed one. Machine-local, Settings → Behavior. */
+  apksimPath: string
   doubleClickFocus: boolean
   /** "Go to node" (sessions sidebar, notification click, ⌘K jump, breadcrumb steps, presence
    *  travel) fits the node in view. Off: the camera keeps the CURRENT zoom and only pans, which is
@@ -2636,6 +2640,7 @@ export const DEFAULT_SETTINGS: Settings = {
   newProjectStorage: 'folder',
   panHoverDelay: 600,
   terminalFocusFollowsPointer: true,
+  apksimPath: '',
   doubleClickFocus: true,
   focusZoomToNode: true,
   offerCloseProjectOnLastSession: false,

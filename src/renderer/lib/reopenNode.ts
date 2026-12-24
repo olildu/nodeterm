@@ -216,7 +216,7 @@ function buildBase(snapshot: ReopenNodeSnapshot, ctx: RecreateContext): CanvasNo
     // and 'files' comments describe). The UDID crosses the same validator hydration uses; a node
     // with none reopens as an empty one that asks for a device.
     case 'agentsim':
-      return createAgentSimNode(0, undefined, d.simUdid ? { udid: d.simUdid, name: d.simName } : undefined)
+      return createAgentSimNode(0, undefined, d.simUdid || d.simHome ? { udid: d.simUdid, name: d.simName, home: d.simHome } : undefined)
     case 'diff':
       return d.cwd && d.filePath ? createDiffNode(0, d.cwd, d.filePath, !!d.diffStaged, undefined, d.commitOid) : null
     case 'web':

@@ -417,6 +417,7 @@ export const IPC = {
   // drive the host's simulator. Per-device push channels are the two functions below.
   simAvailability: 'sim:availability',
   simDevices: 'sim:devices',
+  simApps: 'sim:apps',
   simAttach: 'sim:attach',
   simDetach: 'sim:detach',
   simView: 'sim:view',

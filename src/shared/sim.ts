@@ -44,7 +44,52 @@ export function isApksim(udid: string | undefined): boolean {
 }
 
 /** Screens offered for apksim. It also knows device names (`galaxy-s25`) and exact sizes. */
-export const APKSIM_SCREENS = ['phone', 'foldable', 'tablet', 'desktop'] as const
+export const APKSIM_SCREENS = ['phone', 'nexus-7', 'foldable', 'tablet', 'desktop'] as const
+
+/**
+ * The two screens the device picker offers for an APK. `screen` is what apksim is told: it has no Nexus 7
+ * of its own, so that one is the real tablet's size (600x960 dp).
+ */
+export const APKSIM_DEVICES = [
+  { key: 'phone', label: 'Phone', screen: 'phone' },
+  { key: 'nexus-7', label: 'Nexus 7', screen: '1200x1920px@320dpi' }
+] as const
+export type ApksimDeviceKey = (typeof APKSIM_DEVICES)[number]['key']
+
+/** By key or by screen, so a size typed out by hand and the name for it are the same device. */
+export function apksimDevice(value: unknown): (typeof APKSIM_DEVICES)[number] | undefined {
+  return APKSIM_DEVICES.find((d) => d.key === value || d.screen === value)
+}
+
+/** The home screen a node shows, out of a git-shared file: one of the two, else none. */
+export function normalizeSimHome(value: unknown): ApksimDeviceKey | undefined {
+  return APKSIM_DEVICES.find((d) => d.key === value)?.key
+}
+
+/** An app on a home screen: an APK nodeterm keeps, running or not. */
+export interface SimApp {
+  udid: string
+  name: string
+  screen: ApksimDeviceKey
+  running: boolean
+  /** A PNG as a data URL. Absent until the app has run once. */
+  icon?: string
+}
+
+export interface SimAppsResult {
+  apps: SimApp[]
+  ok: boolean
+  /** Why no app can start here. */
+  hint?: string
+}
+
+export interface SimNotification {
+  key: string
+  title: string
+  text: string
+  posted: number
+  ongoing: boolean
+}
 
 /** A screen name, a size in dp (`411x891@2`) or in pixels (`1200x1920px@320dpi`). Never reads as a flag. */
 export function isApksimScreen(value: string): boolean {
@@ -133,6 +178,8 @@ export interface SimStatus {
   phase: SimPhase
   device?: SimDeviceInfo
   error?: { code: SimErrorCode; message: string }
+  /** apksim: what the app has in its notification shade, newest first. Absent = not known (yet). */
+  notifications?: SimNotification[]
 }
 
 export type SimAvailability =
@@ -320,7 +367,13 @@ export function sanitizeSimCommand(raw: unknown): SimSanitized {
       }
       return { ok: true, cmd: out }
     }
+    case 'notification': {
+      if (r.op !== 'open' && r.op !== 'dismiss') return bad('notification: op must be open or dismiss')
+      if (typeof r.key !== 'string' || !/^\S{1,400}$/.test(r.key)) return bad('notification: key must be one word')
+      return { ok: true, cmd: { cmd, op: r.op, key: r.key } }
+    }
     case 'info':
+    case 'close': // apksim only: end the app, keep its data
       return { ok: true, cmd: { cmd } }
     default:
       return bad('unknown command')
@@ -434,14 +487,16 @@ export type SimAgentEvent =
 export interface SimApi {
   availability(): Promise<SimAvailability>
   devices(refresh?: boolean): Promise<SimDevicesResult>
+  /** The apps on the apksim home screens, with their icons. */
+  apps(): Promise<SimAppsResult>
   /** Start (or join) the helper for `udid`. Resolves with the current status; later changes arrive on `onStatus`. */
   attach(udid: string, viewerId: string, view: SimViewOptions): Promise<SimStatus>
   detach(udid: string, viewerId: string): void
   setView(udid: string, viewerId: string, view: SimViewOptions): void
   /** Boot a shut-down device WITHOUT opening Simulator.app. */
   boot(udid: string): Promise<{ ok: boolean; error?: string }>
-  /** Ask the user for an APK and start it in apksim. No `error` on `ok: false` = they cancelled. */
-  runApk(): Promise<{ ok: true; udid: string; name: string } | { ok: false; error?: string }>
+  /** Ask the user for an APK and start it in apksim on that screen. No `error` on `ok: false` = they cancelled. */
+  runApk(device: ApksimDeviceKey): Promise<{ ok: true; udid: string; name: string } | { ok: false; error?: string }>
   command(udid: string, cmd: Record<string, unknown>): Promise<SimReply>
   screenshot(udid: string): Promise<SimScreenshotReply>
   /** Fire-and-forget (pointer moves, keys): never replies, errors are dropped by core. */

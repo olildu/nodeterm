@@ -36,7 +36,7 @@ import { codexApprovalCaps } from './codexCli'
 import { folderTitle } from '../lib/explorerCreate'
 import { sshHostKey } from '@shared/ssh'
 import { normalizeNodeIcon } from '@shared/node-icon'
-import { migrateLegacyAgentSimKind, normalizeSimName, normalizeSimUdid } from '@shared/sim'
+import { migrateLegacyAgentSimKind, normalizeSimHome, normalizeSimName, normalizeSimUdid, type ApksimDeviceKey } from '@shared/sim'
 import { normalizeIssueRef, type IssueRef } from '@shared/github-issue-ref'
 import { isSafeNodeId } from '@shared/safe-id'
 import { openerByTarget, recordedOpenerOf } from '../lib/teamProgress'
@@ -243,6 +243,8 @@ export interface NodeData {
   simUdid?: string
   /** simulator-only: the device's name when picked — display only, the UDID is the identity. */
   simName?: string
+  /** simulator-only: the apksim home screen this node is. With no `simUdid` the node shows its icons. */
+  simHome?: ApksimDeviceKey
   /** Which agent runs in this terminal node (claude/codex/gemini/custom). */
   agentId?: AgentId
   /** Model selected for this node through the shared model gateway. */
@@ -1420,8 +1422,9 @@ export function createFilesNode(
 export function createAgentSimNode(
   index: number,
   center?: { x: number; y: number },
-  device?: { udid: string; name?: string }
+  device?: { udid?: string; name?: string; home?: unknown }
 ): CanvasNode {
+  const simHome = normalizeSimHome(device?.home)
   const simUdid = normalizeSimUdid(device?.udid)
   const simName = normalizeSimName(device?.name)
   return {
@@ -1435,7 +1438,8 @@ export function createAgentSimNode(
       color: '#6ac4dc',
       group: null,
       ...(simUdid ? { simUdid } : {}),
-      ...(simUdid && simName ? { simName } : {})
+      ...(simUdid && simName ? { simName } : {}),
+      ...(simHome ? { simHome } : {})
     }
   }
 }
@@ -3326,6 +3330,7 @@ export function nodeStatesToFlow(states: CanvasNodeState[]): CanvasNode[] {
         // UUID becomes "no device chosen" (the node is kept — it just asks for one).
         simUdid: normalizeSimUdid(n.simUdid),
         simName: normalizeSimUdid(n.simUdid) ? normalizeSimName(n.simName) : undefined,
+        simHome: normalizeSimHome(n.simHome),
         agentId,
         agentModel: n.agentModel,
         // Same seam rule as the icon: a git-shared file becoming live data. A malformed or hostile
@@ -3434,6 +3439,7 @@ export function flowToNodeStates(nodes: CanvasNode[], retainInitialCommand = tru
         // Re-validated on the way OUT as well — whatever we write is what the next machine trusts.
         simUdid: normalizeSimUdid(n.data.simUdid),
         simName: normalizeSimUdid(n.data.simUdid) ? normalizeSimName(n.data.simName) : undefined,
+        simHome: normalizeSimHome(n.data.simHome),
         agentId: n.data.agentId,
         agentModel: n.data.agentModel,
         // Re-validated on the way OUT as well — the file is only as trustworthy as its last writer.

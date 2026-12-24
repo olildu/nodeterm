@@ -39,7 +39,7 @@ describe('folded chrome', () => {
   })
   it('opens on hover, focus-within or the pinned class, and pins for states that need the user', () => {
     expect(block).toMatch(/\.agentsim-node:hover,\s*\.agentsim-node:focus-within,\s*\.agentsim-node\.is-open/)
-    expect(tsx).toContain('needsUser: !isLive || collapsed')
+    expect(tsx).toContain('needsUser: !(isLive || atHome) || collapsed')
   })
   it('keeps the header strip reserved so the screen never moves', () => {
     expect(block).toMatch(/\.agentsim-node__header \{[^}]*position: absolute/)
@@ -80,7 +80,7 @@ describe('motion and colour discipline', () => {
 
 describe('platform switch (iOS simulator / Android emulator)', () => {
   it('takes its header buttons from the platform table, not a fixed iPhone list', () => {
-    expect(tsx).toContain('buttonsFor(platform, udid).map')
+    expect(tsx).toContain("buttonsFor(platform, udid ?? (atHome ? 'apksim:home' : undefined)).map")
     expect(tsx).not.toMatch(/const BUTTONS\b/)
   })
   it('sizes and rounds the screen from the reported device and the platform, never iPhone constants', () => {
@@ -94,7 +94,7 @@ describe('platform switch (iOS simulator / Android emulator)', () => {
     expect(tsx).not.toContain('edgeFor(')
   })
   it('builds the picker from the sectioned rows and says what a boot is doing', () => {
-    expect(tsx).toContain('pickerRows({ devices, current: udid, error, availability, apksim })')
+    expect(tsx).toContain('pickerRows({ devices, current: udid, home: savedHome, error, availability, apksim })')
     expect(tsx).toContain('bootingTitle(platform, udid)')
   })
 })

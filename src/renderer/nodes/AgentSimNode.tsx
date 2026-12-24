@@ -40,8 +40,11 @@ import { Handle, NodeResizer, Position, useReactFlow, useStore, type NodeProps }
 import { useSimDrivingEntry } from '../state/simDriving'
 import { useEdgeAnchorInsets } from '../state/edgeAnchorInsets'
 import {
+  normalizeSimHome,
   normalizeSimUdid,
   parseSimFrame,
+  type ApksimDeviceKey,
+  type SimApp,
   type SimAvailability,
   type SimButton,
   type SimDeviceEntry,
@@ -86,6 +89,9 @@ import {
   screenCornerFraction,
   touchEdge
 } from '../lib/simPlatform'
+import { HOME_BOX, homeLabel, homeOf } from '../lib/simHome'
+import { SimBanners, SimHomeScreen } from './SimHomeScreen'
+import { useSimHome, type SimBanner } from './useSimHome'
 import { createFramePump } from '../lib/simFramePump'
 import {
   SIM_BORDER_TOP,
@@ -201,6 +207,9 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   const [armed, setArmed] = useState(true)
   const [keyed, setKeyed] = useState(false)
   const [booting, setBooting] = useState(false)
+  /** The app being started from the home screen, until it is up. */
+  const [launching, setLaunching] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
   const [flash, setFlash] = useState('')
   const [bodySize, setBodySize] = useState<Box>({ width: 0, height: 0 })
   const [onScreen, setOnScreen] = useState(true)
@@ -253,12 +262,17 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   }, [collapsed])
 
   const device = status?.device
-  const platform = nodePlatform(udid, device)
+  const savedHome = normalizeSimHome(data.simHome)
+  const atHome = !!savedHome && !udid
+  const home = homeOf(savedHome, udid, device && { width: device.pointWidth, height: device.pointHeight })
+  const platform = savedHome ? 'android' : nodePlatform(udid, device)
   const term = deviceTerm(platform)
   const deviceBox: Box =
     device && device.pointWidth > 0 && device.pointHeight > 0
       ? { width: device.pointWidth, height: device.pointHeight }
-      : fallbackDeviceBox(platform)
+      : savedHome
+        ? HOME_BOX[savedHome]
+        : fallbackDeviceBox(platform)
   const screenBox = useMemo(() => fitScreen(bodySize, deviceBox), [bodySize, deviceBox.width, deviceBox.height]) // eslint-disable-line react-hooks/exhaustive-deps
   const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
   const scale = desiredStreamScale(screenBox.width * zoom, dpr, device?.pixelWidth ?? 0)
@@ -271,6 +285,8 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   useEffect(() => {
     // A different device (or a Reconnect) starts from "connecting", never from the last one's status.
     setStatus(null)
+    // Nor under the last one's picture: setting the size clears it.
+    if (canvasRef.current) canvasRef.current.width = 0
     if (!udid || !live) return
     let disposed = false
     const pump = createFramePump<ImageBitmap>({
@@ -334,6 +350,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   }, [slow, say])
   const view = simView({ availability, udid, status })
   const isLive = view.kind === 'live'
+  const launcher = useSimHome(sim, id, savedHome, atHome)
 
   // ─── the hover guard (see the header) ────────────────────────────────────────────────────
   const dwellRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -471,9 +488,77 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   }
 
   // ─── device picker, boot, buttons, screenshot ────────────────────────────────────────────
+  /** Becomes the Phone or the Nexus 7, showing its icons. */
+  const showHome = useCallback(
+    (screen: ApksimDeviceKey): void => {
+      updateNodeData(id, {
+        simHome: screen,
+        simUdid: undefined,
+        simName: undefined,
+        ...(data.titleAuto !== false ? { title: homeLabel(screen) } : {})
+      })
+    },
+    [id, updateNodeData, data.titleAuto]
+  )
+  const { keep, release, refresh, dismiss } = launcher
+  /** Puts an app in front. The one that was there goes to the background, as on a phone, so it can notify. */
+  const showApp = useCallback(
+    (app: Pick<SimApp, 'udid' | 'name'>): void => {
+      if (udid && udid !== app.udid) sim.input(udid, { cmd: 'button', name: 'home' })
+      keep(app.udid)
+      updateNodeData(id, { simUdid: app.udid, simName: app.name })
+    },
+    [sim, udid, keep, id, updateNodeData]
+  )
+  const openApp = useCallback(
+    async (app: SimApp): Promise<void> => {
+      const up = launcher.running.has(app.udid)
+      if (!up) setLaunching(app.udid)
+      showApp(app)
+      if (up) return
+      const res = await sim.boot(app.udid).catch(() => ({ ok: false, error: 'The app could not be started.' }))
+      if (!res.ok) {
+        setLaunching(null)
+        say(res.error ?? 'The app could not be started.')
+      }
+    },
+    [launcher.running, showApp, sim, say]
+  )
+  const closeApp = useCallback(
+    async (target: string): Promise<void> => {
+      if (target === udid && home) showHome(home)
+      const res = await sim.command(target, { cmd: 'close' }).catch(() => null)
+      if (res && !res.ok) return say(res.error)
+      release(target)
+      void refresh()
+    },
+    [udid, home, showHome, sim, release, refresh, say]
+  )
+  const goHome = (): void => {
+    if (!home) return
+    if (udid) {
+      sim.input(udid, { cmd: 'button', name: 'home' })
+      keep(udid)
+    }
+    showHome(home)
+  }
+  const openBanner = (b: SimBanner): void => {
+    dismiss(b.id)
+    if (b.app.udid !== udid) showApp(b.app)
+    void sim.command(b.app.udid, { cmd: 'notification', op: 'open', key: b.note.key }).catch(() => undefined)
+  }
+  // An app opened from the home screen is still in the background: bring it back.
+  const fromHome = savedHome ? udid : undefined
+  useEffect(() => {
+    if (fromHome && isLive) sim.input(fromHome, { cmd: 'button', name: 'recents' })
+  }, [sim, fromHome, isLive])
+  useEffect(() => {
+    if (launching && (launching !== udid || isLive || status?.phase === 'error' || status?.error?.code === 'boot-failed')) setLaunching(null)
+  }, [launching, udid, isLive, status?.phase, status?.error?.code])
   const pickDevice = useCallback(
     (d: SimDeviceEntry): void => {
       updateNodeData(id, {
+        simHome: undefined,
         simUdid: d.udid,
         simName: d.name,
         ...(data.titleAuto !== false ? { title: d.name } : {})
@@ -482,12 +567,16 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
     },
     [id, updateNodeData, data.titleAuto]
   )
-  const runApk = useCallback(async (): Promise<void> => {
-    const res = await sim.runApk().catch(() => ({ ok: false as const, error: 'The app could not be started.' }))
+  const addApk = async (): Promise<void> => {
+    if (!home) return
+    setAdding(true)
+    const res = await sim.runApk(home).catch(() => ({ ok: false as const, error: 'The app could not be started.' }))
+    setAdding(false)
     if (res.ok) {
-      pickDevice({ udid: res.udid, name: res.name, runtime: '', booted: false, platform: 'android' })
+      setLaunching(res.udid)
+      showApp(res)
     } else if (res.error) say(res.error)
-  }, [sim, pickDevice]) // eslint-disable-line react-hooks/exhaustive-deps
+  }
   const openPicker = useCallback(
     async (anchor: HTMLElement): Promise<void> => {
       const r = anchor.getBoundingClientRect()
@@ -502,18 +591,18 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
       } catch {
         error = 'Could not list devices.'
       }
-      const items: MenuItem[] = pickerRows({ devices, current: udid, error, availability, apksim }).map((row) =>
+      const items: MenuItem[] = pickerRows({ devices, current: udid, home: savedHome, error, availability, apksim }).map((row) =>
         row.kind === 'label'
           ? { type: 'label', label: row.label }
           : row.kind === 'empty'
             ? { label: row.label, onClick: () => undefined, disabled: true }
-            : row.kind === 'run-apk'
-              ? { label: row.label, onClick: () => void runApk(), disabled: row.disabled, hint: row.hint }
+            : row.kind === 'home'
+              ? { label: row.label, onClick: () => showHome(row.screen), disabled: row.disabled, hint: row.hint }
               : { label: row.label, onClick: () => pickDevice(row.device) }
       )
       setMenu({ x: r.left, y: r.bottom + 4, items })
     },
-    [sim, udid, pickDevice, runApk, availability]
+    [sim, udid, savedHome, pickDevice, showHome, availability]
   )
   const boot = async (): Promise<void> => {
     if (!udid || booting) return
@@ -525,6 +614,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
     }
   }
   const press = (name: SimButton): void => {
+    if (name === 'home' && home) return goHome()
     if (udid && isLive) sim.input(udid, { cmd: 'button', name })
   }
   const screenshot = async (): Promise<void> => {
@@ -548,19 +638,28 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   }
 
   const toggleCollapse = (): void => setNodes((ns) => toggleCollapsed(ns as CanvasNode[], [id]))
+  const appMenu = (app: SimApp): MenuItem[] => [
+    { label: 'Open', onClick: () => void openApp(app) },
+    {
+      label: 'Close app',
+      onClick: () => void closeApp(app.udid),
+      disabled: !launcher.running.has(app.udid),
+      hint: 'Ends the app and frees its memory. Its data and sign-in stay.'
+    }
+  ]
   // An agent is acting on this device through `sim` (bounded: the entry lapses on its own).
   const driving = useSimDrivingEntry(id)
   const drivingTitle = driving
     ? ((getNode(driving.ownerNodeId)?.data.title as string | undefined) || 'An agent')
     : ''
-  const dot = isLive ? 'live' : view.kind === 'connecting' ? 'wait' : view.kind === 'error' ? 'error' : 'off'
+  const dot = isLive || atHome ? 'live' : view.kind === 'connecting' ? 'wait' : view.kind === 'error' ? 'error' : 'off'
   const radius = screenBox.width * screenCornerFraction(platform, deviceBox)
 
   // ─── chrome: open while the user works in it or the node needs them, else folded into the phone ──
   const pinned = chromePinnedOpen({
     selected: !!selected,
     maximized: !!data.premaxRect,
-    needsUser: !isLive || collapsed,
+    needsUser: !(isLive || atHome) || collapsed,
     menuOpen: !!menu || showColors,
     editing: editingTitle,
     touching: keyed,
@@ -604,7 +703,8 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   const swipe = driving?.swipe
   const swipeFrom = swipe ? deviceToScreenPx({ x: swipe.x1, y: swipe.y1 }, deviceBox, screenBox) : null
   const swipeTo = swipe ? deviceToScreenPx({ x: swipe.x2, y: swipe.y2 }, deviceBox, screenBox) : null
-  const runtime = device?.runtime || 'Device'
+  const runtime = atHome ? 'Home' : device?.runtime || 'Device'
+  const starting = booting || (launching !== null && launching === udid)
 
   return (
     <>
@@ -672,7 +772,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
         )}
         <button
           className="agentsim-node__chip nodrag"
-          title={`${view.title}${view.detail ? ` — ${view.detail}` : ''} · choose device${slow ? `\n${slow}` : ''}`}
+          title={`${atHome ? homeLabel(savedHome) : `${view.title}${view.detail ? ` — ${view.detail}` : ''}`} · choose device${slow ? `\n${slow}` : ''}`}
           aria-label="Choose device"
           onClick={(e) => void openPicker(e.currentTarget)}
         >
@@ -683,13 +783,13 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
           </svg>
         </button>
         {!editingTitle && <span className="term-node__spacer" />}
-        {buttonsFor(platform, udid).map((b) => (
+        {buttonsFor(platform, udid ?? (atHome ? 'apksim:home' : undefined)).map((b) => (
           <button
             key={b.name}
             className="term-node__refresh agentsim-node__tool nodrag"
             title={b.title}
             aria-label={b.title}
-            disabled={!isLive}
+            disabled={!isLive && !(b.name === 'home' && savedHome && udid)}
             onClick={() => press(b.name)}
           >
             {buttonIcon(b.name, platform)}
@@ -719,7 +819,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
         >
           <div
             ref={screenRef}
-            className={`agentsim-node__screen${isLive && !armed ? ' nodrag nowheel' : ''}${driving ? ' driving' : ''}`}
+            className={`agentsim-node__screen${(isLive || atHome) && !armed ? ' nodrag nowheel' : ''}${driving ? ' driving' : ''}`}
             style={{
               left: screenBox.left,
               top: screenBox.top,
@@ -738,6 +838,19 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
             onWheel={onWheel}
           >
             <canvas ref={canvasRef} className="agentsim-node__canvas" />
+            {atHome && (
+              <SimHomeScreen
+                apps={launcher.apps}
+                running={launcher.running}
+                loading={!launcher.list}
+                problem={launcher.list && !launcher.list.ok ? launcher.list.hint ?? 'apksim cannot run here.' : undefined}
+                visible={onScreen && !documentHidden}
+                adding={adding}
+                onOpen={(app) => void openApp(app)}
+                onAdd={() => void addApk()}
+                onMenu={(app, x, y) => setMenu({ x, y, items: appMenu(app) })}
+              />
+            )}
             {/* The agent's touch, at the real point: a dot that springs in and two ripples. A new
                 `seq` remounts it so the next tap replays. */}
             {tapPx && driving?.tap && (
@@ -772,20 +885,27 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
             />
           )}
 
-          {!isLive && (
+          <SimBanners
+            banners={launcher.banners}
+            style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width }}
+            onOpen={openBanner}
+            onDismiss={dismiss}
+          />
+
+          {!isLive && !atHome && (
             <div className="agentsim-node__overlay">
               <div className="agentsim-node__card">
-                <div className="agentsim-node__card-title">{booting ? bootingTitle(platform, udid) : view.title}</div>
-                {booting && bootingDetail(platform, udid) && (
+                <div className="agentsim-node__card-title">{starting ? bootingTitle(platform, udid) : view.title}</div>
+                {starting && bootingDetail(platform, udid) && (
                   <div className="agentsim-node__card-detail">{bootingDetail(platform, udid)}</div>
                 )}
-                {view.detail && !booting && <div className="agentsim-node__card-detail">{view.detail}</div>}
+                {view.detail && !starting && <div className="agentsim-node__card-detail">{view.detail}</div>}
                 {view.action === 'pick' && (
                   <button className="agentsim-node__action nodrag" onClick={(e) => void openPicker(e.currentTarget)}>
                     Choose device
                   </button>
                 )}
-                {view.action === 'boot' && !booting && (
+                {view.action === 'boot' && !starting && (
                   <button className="agentsim-node__action nodrag" onClick={() => void boot()}>
                     Boot
                   </button>

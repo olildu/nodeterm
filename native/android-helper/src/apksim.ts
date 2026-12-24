@@ -25,6 +25,8 @@ import {
   parseDevice,
   parseLaunchInfo,
   parseNodes,
+  parseNotifications,
+  sendableKey,
   startFailure,
   textLines,
   validProfile,
@@ -40,6 +42,9 @@ export { isApksimId }
 const RUNTIME = 'apksim'
 const OUTPUT_TAIL = 32 * 1024
 const STREAM_RETRY_MS = 500
+const NOTIFICATIONS_MS = 1000
+/** The launcher's icon, in pixels: about 48 points on a sharp screen. */
+const ICON_PX = 144
 
 // ─── the machine ─────────────────────────────────────────────────────────────────────────────
 
@@ -51,24 +56,45 @@ const runRoot = (): string =>
 const instancesRoot = (): string => path.join(os.homedir(), 'Library', 'Application Support', 'nodeterm-apksim')
 const folderOf = (instance: string): string => path.join(instancesRoot(), instance)
 const apkOf = (instance: string): string => path.join(folderOf(instance), 'app.apk')
+const iconOf = (instance: string): string => path.join(folderOf(instance), 'icon.png')
+
+/** Runs `use` with a file name apksim can be told: a command is split at spaces, so never under "Application Support". */
+async function withTempFile<T>(name: string, use: (file: string) => Promise<T>): Promise<T> {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodeterm-apksim-'))
+  try {
+    return await use(path.join(dir, name))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/** The apksim chosen in Settings, if any (a source build, or a script that starts one). */
+const chosenCli = (): string => (process.env.NODETERM_APKSIM ?? '').trim().replace(/^~(?=\/)/, os.homedir())
+
+function executable(f: string): boolean {
+  try {
+    fs.accessSync(f, fs.constants.X_OK)
+    return fs.statSync(f).isFile()
+  } catch {
+    return false
+  }
+}
 
 /** A GUI app does not inherit the shell's PATH, so Homebrew's folders are looked at too. */
 function findCli(): string | null {
   for (const d of [...(process.env.PATH ?? '').split(path.delimiter), '/opt/homebrew/bin', path.join(os.homedir(), '.local', 'bin')]) {
     if (!d) continue
     const f = path.join(d, 'apksim')
-    try {
-      fs.accessSync(f, fs.constants.X_OK)
-      return f
-    } catch {
-      /* not here */
-    }
+    if (executable(f)) return f
   }
   return null
 }
 
 export function apksimAvailability(): { ok: true; cli: string } | { ok: false; hint: string } {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { ok: false, hint: 'apksim needs a Mac with Apple silicon.' }
+  const chosen = chosenCli()
+  // Never the installed one in its place: the choice exists because that one lacks something.
+  if (chosen) return path.isAbsolute(chosen) && executable(chosen) ? { ok: true, cli: chosen } : { ok: false, hint: `The apksim chosen in Settings is not there: ${chosen}` }
   const cli = findCli()
   return cli ? { ok: true, cli } : { ok: false, hint: 'Install it: brew install --cask aglose/apksim/apksim' }
 }
@@ -113,6 +139,8 @@ interface Saved {
   /** The APK file's own name, for people. */
   name?: string
   profile?: string
+  /** The app's own name, as under its icon. Known once it has run. */
+  label?: string
 }
 
 function readSaved(instance: string): Saved {
@@ -120,7 +148,8 @@ function readSaved(instance: string): Saved {
     const v = JSON.parse(readText(path.join(folderOf(instance), 'info.json'))) as Record<string, unknown>
     return {
       ...(typeof v.name === 'string' ? { name: v.name } : {}),
-      ...(typeof v.profile === 'string' && validProfile(v.profile) ? { profile: v.profile } : {})
+      ...(typeof v.profile === 'string' && validProfile(v.profile) ? { profile: v.profile } : {}),
+      ...(typeof v.label === 'string' ? { label: v.label } : {})
     }
   } catch {
     return {}
@@ -144,7 +173,38 @@ export function listApksim(): Record<string, unknown>[] {
   return [...new Set([...names, ...running.keys()])]
     .filter((n) => instanceOf(`apksim:${n}`) && (running.has(n) || fs.existsSync(apkOf(n))))
     .sort()
-    .map((n) => ({ udid: `apksim:${n}`, name: displayName(n), runtime: RUNTIME, state: running.has(n) ? 'Booted' : 'Shutdown' }))
+    .map((n) => ({
+      udid: `apksim:${n}`,
+      name: displayName(n),
+      runtime: RUNTIME,
+      state: running.has(n) ? 'Booted' : 'Shutdown',
+      // Its screen. An app somebody else started has no folder here, so its screen is not known.
+      ...(fs.existsSync(apkOf(n)) ? { deviceType: readSaved(n).profile ?? 'phone' } : {})
+    }))
+}
+
+/** The home screens' apps: those nodeterm keeps an APK for, with their icons. */
+export function listApps(): Record<string, unknown>[] {
+  const running = runningApps()
+  let names: string[] = []
+  try {
+    names = fs.readdirSync(instancesRoot())
+  } catch {
+    /* none yet */
+  }
+  return names
+    .filter((n) => instanceOf(`apksim:${n}`) && fs.existsSync(apkOf(n)))
+    .sort()
+    .map((n) => {
+      const saved = readSaved(n)
+      let icon = ''
+      try {
+        icon = fs.readFileSync(iconOf(n)).toString('base64')
+      } catch {
+        /* it has not run yet */
+      }
+      return { udid: `apksim:${n}`, name: saved.label ?? saved.name ?? n, screen: saved.profile ?? 'phone', running: running.has(n), ...(icon ? { icon } : {}) }
+    })
 }
 
 // ─── the control channel ─────────────────────────────────────────────────────────────────────
@@ -203,6 +263,8 @@ class ApksimController {
   /** Its own connection, so reading a big screen never holds up a tap. */
   private reads: Ctl | null = null
   private facts: Facts | null = null
+  /** nodeterm started it, so its frame rate is ours to cap. */
+  private ownApp = false
   private ready = false
   private state = ''
   private stopping = false
@@ -222,6 +284,8 @@ class ApksimController {
   private finger: { x: number; y: number } | null = null
   /** Back or Home was pressed, so the app may be behind the home screen; the next tap brings it back. */
   private maybeHome = false
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null
+  private notified = ''
 
   constructor(private readonly instance: string) {
     process.stdout.on('drain', () => this.sendPending())
@@ -289,17 +353,72 @@ class ApksimController {
     this.reads = new Ctl(app.port, () => undefined)
     const facts = parseDevice(await inputs.call('device'))
     if (!facts) throw new CmdError('setup-failed', 'apksim did not report the screen size.')
-    // The node shows 60 a second at most; apksim's own 120 would only heat the Mac.
-    await inputs.call('maxfps 60')
+    // The node shows 60 a second at most; apksim's own 120 would only heat the Mac. An app somebody else
+    // started (a speed test, say) keeps its own rate: `sendPending` paces what we pass on.
+    this.ownApp = fs.existsSync(apkOf(this.instance))
+    if (this.ownApp) await inputs.call('maxfps 60')
     if (this.inputs !== inputs) return
     this.facts = facts
     this.ready = true
     this.setState('Booted')
     event('ready', { device: this.deviceBody() })
     this.applyStream()
+    this.notified = ''
+    void this.watchNotifications(this.reads)
+    if (this.ownApp) void this.saveIcon(this.reads)
+  }
+
+  /** The app's name and icon for the home screen. Asked on every start: the APK may be a new one. */
+  private async saveIcon(reads: Ctl | null): Promise<void> {
+    if (!reads) return
+    try {
+      await withTempFile('icon.png', async (file) => {
+        const label = /^ok (.+)$/.exec(await reads.call(`appicon ${file} ${ICON_PX}`))?.[1]
+        fs.copyFileSync(file, iconOf(this.instance))
+        if (label) this.save({ ...readSaved(this.instance), label: label.slice(0, 80) })
+      })
+      event('app-info')
+    } catch (e) {
+      log('icon:', (e as Error).message) // the home screen draws the first letter instead
+    }
+  }
+
+  private save(saved: Saved): void {
+    fs.writeFileSync(path.join(folderOf(this.instance), 'info.json'), JSON.stringify(saved))
+  }
+
+  /**
+   * Asked, not listened for: apksim says "changed" only on the output of the process that started it, which
+   * a helper that found the app running does not have. One question costs about 5 ms.
+   */
+  private async watchNotifications(reads: Ctl | null): Promise<void> {
+    if (!reads || this.reads !== reads || this.stopping) return
+    try {
+      const reply = await reads.call('notifications shell')
+      if (this.reads !== reads) return
+      if (reply !== this.notified) {
+        this.notified = reply
+        const items = parseNotifications(reply)
+        if (!items) return // an apksim without this command
+        event('notifications', { items })
+      }
+    } catch (e) {
+      log('notifications:', (e as Error).message)
+      return
+    }
+    this.notifyTimer = setTimeout(() => void this.watchNotifications(reads), NOTIFICATIONS_MS)
+  }
+
+  /** Opens a notification as a tap on it does, or takes it away. */
+  private async notification(op: unknown, key: unknown): Promise<void> {
+    if ((op !== 'open' && op !== 'dismiss') || typeof key !== 'string' || !sendableKey(key)) throw new CmdError('bad-request', 'notification: op must be open or dismiss, with its key')
+    await this.live().inputs.call(`notifications ${op} ${key}`)
+    if (op === 'open') this.maybeHome = false
   }
 
   private lost(): void {
+    if (this.notifyTimer) clearTimeout(this.notifyTimer)
+    this.notifyTimer = null
     const { inputs, reads } = this
     this.ready = false
     this.app = null
@@ -325,7 +444,8 @@ class ApksimController {
     const quality = Math.round(this.want.quality * 100)
     if (this.stream?.quality !== quality) this.openStream(this.app.port, quality)
     // apksim scales by whole factors only, never below the size asked for.
-    const size = (n: number): number => (this.want.scale >= 1 ? 0 : Math.round(n * this.want.scale))
+    // Rounding 589.5 up to 590 would ask for more than half of 1179, and get the full size.
+    const size = (n: number): number => (this.want.scale >= 1 ? 0 : Math.floor(n * this.want.scale))
     this.stream?.socket.write(`viewport ${size(this.facts.width)} ${size(this.facts.height)}\n`)
   }
 
@@ -371,7 +491,7 @@ class ApksimController {
   private sendPending(): void {
     const f = this.pending
     if (!f || this.sendTimer || process.stdout.writableNeedDrain) return
-    const wait = this.want.maxFps >= 60 ? 0 : this.sentAt + 1000 / this.want.maxFps - Date.now()
+    const wait = this.ownApp && this.want.maxFps >= 60 ? 0 : this.sentAt + 1000 / this.want.maxFps - Date.now()
     if (wait > 1) {
       this.sendTimer = setTimeout(() => {
         this.sendTimer = null
@@ -464,16 +584,10 @@ class ApksimController {
   private async screenshot(id: unknown, r: Record<string, unknown>): Promise<void> {
     const { reads, facts } = this.live()
     const jpeg = r.format === 'jpeg'
-    // A command is split at spaces, so never under "Application Support". A folder of our own keeps it private.
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodeterm-apksim-'))
-    const file = path.join(dir, 'shot.png')
-    let png: Buffer
-    try {
+    const png = await withTempFile('shot.png', async (file) => {
       await reads.call(`shot ${file}`)
-      png = fs.readFileSync(file)
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
+      return fs.readFileSync(file)
+    })
     const s = sharp()(png).resize(Math.max(1, Math.round(facts.width * clamp(r.scale, 0.05, 1, 1))))
     const out = jpeg ? s.flatten({ background: '#000' }).jpeg({ quality: Math.round(clamp(r.quality, 0.05, 1, 0.85) * 100) }) : s.png()
     const { data, info } = await out.toBuffer({ resolveWithObject: true })
@@ -507,7 +621,7 @@ class ApksimController {
     const running = this.child !== null || runningApps().has(this.instance)
     if (running && !apk) return this.ready ? { alreadyRunning: true } : { booting: true }
     const found = apksimAvailability()
-    if (!found.ok) throw new CmdError('boot-failed', `apksim is not installed. ${found.hint}`)
+    if (!found.ok) throw new CmdError('boot-failed', `apksim cannot start. ${found.hint}`)
     if (!apk && !fs.existsSync(apkOf(this.instance))) throw new CmdError('boot-failed', `${this.instance} has no app yet. Choose an APK to run.`)
     // Copied before the old run stops, so an unreadable file leaves that one alone.
     const install = apk ? this.stage(apk) : null
@@ -515,14 +629,23 @@ class ApksimController {
     install?.()
     const saved = readSaved(this.instance)
     const next: Saved = { ...saved, ...(apk ? { name: path.basename(apk).replace(/\.apk$/i, '') } : {}), ...(profile ? { profile } : {}) }
-    fs.writeFileSync(path.join(folderOf(this.instance), 'info.json'), JSON.stringify(next))
+    this.save(next)
     const args = launchArgs({ instance: this.instance, apk: apkOf(this.instance), profile: next.profile })
     log(`boot: apksim ${args.join(' ')}`)
     this.output = ''
     const child = spawn(found.cli, args, {
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, APKSIM_OWNER: ownerOf(this.instance) }
+      // No warm spare: 0.104.0 left a Flutter app on a blank screen in 11 of 12 starts through one, and in
+      // none of 8 without. It costs about half a second.
+      env: {
+        ...process.env,
+        APKSIM_OWNER: ownerOf(this.instance),
+        APKSIM_STANDBY: '0',
+        // A source build keeps runs and app data in its own folder: then nodeterm could not find the run, and
+        // the app would be signed out.
+        ...(chosenCli() ? { APKSIM_HOME: path.dirname(runRoot()) } : {})
+      }
     })
     this.child = child
     const keep = (b: Buffer): void => {
@@ -682,6 +805,17 @@ class ApksimController {
           await this.key(req)
           done()
         })
+      case 'notification':
+        return input(async () => {
+          await this.notification(req.op, req.key)
+          done()
+        })
+      case 'close':
+        // Ends the app and keeps the helper, so the node can start it again.
+        return exec(async () => {
+          await this.stopApp()
+          done()
+        })
       case 'text':
         return input(async () => {
           const text = String(req.text ?? '')
@@ -715,7 +849,9 @@ class ApksimController {
     if (this.stopping) return
     this.stopping = true
     if (this.monitorTimer) clearTimeout(this.monitorTimer)
-    await this.stopApp()
+    // Closing a node must not end an app somebody else started (an agent's test run): only Shut down does.
+    if (this.child || fs.existsSync(apkOf(this.instance))) await this.stopApp()
+    else this.lost()
     releaseLock()
     process.stdout.write('', () => process.exit(code))
     setTimeout(() => process.exit(code), 300).unref()

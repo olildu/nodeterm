@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { FrameParser, dataSlot, instanceOf, isRefusal, keyLine, launchArgs, parseDevice, parseLaunchInfo, parseNodes, startFailure, textLines, validProfile } from './apksim-core'
+import { FrameParser, dataSlot, instanceOf, isRefusal, keyLine, launchArgs, parseDevice, parseLaunchInfo, parseNodes, parseNotifications, sendableKey, startFailure, textLines, validProfile } from './apksim-core'
 
 const b64 = (s: string): string => Buffer.from(s, 'utf8').toString('base64')
 
@@ -31,6 +31,8 @@ describe('starting', () => {
     expect(parseLaunchInfo('apk=/a=b.apk\nowner=nodeterm:x\n')).toEqual({ apk: '/a=b.apk', owner: 'nodeterm:x' })
     expect(parseDevice('phone 411x891 dp (822x1782 px); presets: phone')).toEqual({ width: 822, height: 1782, scale: 2 })
     expect(parseDevice('x 411x914 dp (1080x2400 px)')?.scale).toBeCloseTo(2.625, 2)
+    // A size given with its density repeats the density.
+    expect(parseDevice('393x852@3 393x852 dp @3.0 (1179x2556 px); presets: phone')).toEqual({ width: 1179, height: 2556, scale: 3 })
     expect(parseDevice('nope')).toBeNull()
     expect(['error: x', 'unknown command: y', 'usage: z', 'not found: Log in'].every(isRefusal)).toBe(true)
     expect(isRefusal('ok')).toBe(false)
@@ -106,5 +108,20 @@ describe('nodes tree', () => {
     expect(flat[2]).toMatchObject({ offscreen: true })
     expect(flat[2].center).toBeUndefined()
     expect(parseNodes('', 1, screen).tree).toBeNull()
+  })
+})
+
+describe('notifications', () => {
+  it('reads the list, without the pictures', () => {
+    const row = { key: '0|app|7|null|1', title: 'Ready', text: 'Tap', posted: 5, ongoing: false, headsUp: true, icon: 'iVBOR', actions: [] }
+    expect(parseNotifications(b64(JSON.stringify([row, { title: 'no key' }, null])))).toEqual([
+      { key: '0|app|7|null|1', title: 'Ready', text: 'Tap', posted: 5, ongoing: false }
+    ])
+    expect(parseNotifications('W10=')).toEqual([])
+    expect(parseNotifications('unknown op')).toBeNull()
+  })
+  it('sends only a key that stays one word of the command', () => {
+    expect(sendableKey('0|app|7|tag|1')).toBe(true)
+    for (const bad of ['', 'a b', 'a\nquit']) expect(sendableKey(bad)).toBe(false)
   })
 })
