@@ -184,10 +184,10 @@ describe('migrateLegacyAgentSimKind', () => {
   })
 })
 
-describe('droidsim ids', () => {
+describe('apksim ids', () => {
   it('are accepted by name only, and are an Android platform', () => {
-    expect(normalizeSimUdid('droidsim:app-release-3f2a1b')).toBe('droidsim:app-release-3f2a1b')
-    for (const bad of ['droidsim:', 'droidsim:--fresh', 'droidsim:../x', 'droidsim:a b']) expect(normalizeSimUdid(bad)).toBeUndefined()
-    expect(simPlatformOf('droidsim:x')).toBe('android')
+    expect(normalizeSimUdid('apksim:app-release-3f2a1b')).toBe('apksim:app-release-3f2a1b')
+    for (const bad of ['apksim:', 'apksim:--fresh', 'apksim:../x', 'apksim:a b']) expect(normalizeSimUdid(bad)).toBeUndefined()
+    expect(simPlatformOf('apksim:x')).toBe('android')
   })
 })

@@ -97,25 +97,87 @@ export interface ParsedDump {
 
 const round2 = (v: number): number => Math.round(v * 100) / 100
 
+/** One node (uiautomator's attribute names) → an element, added to the innermost open one and to `flat`. */
+export function addElement(
+  attrs: Record<string, string>,
+  stack: UiElement[],
+  flat: UiElement[],
+  scale: number,
+  screen: { width: number; height: number }
+): UiElement {
+  const bounds = parseBounds(attrs.bounds)
+  const s = scale > 0 ? scale : 1
+  const frame: UiFrame = bounds
+    ? { x: round2(bounds.l / s), y: round2(bounds.t / s), width: round2(Math.max(0, bounds.r - bounds.l) / s), height: round2(Math.max(0, bounds.b - bounds.t) / s) }
+    : { x: 0, y: 0, width: 0, height: 0 }
+  const desc = attrs['content-desc'] ?? ''
+  const text = attrs.text ?? ''
+  const clickable = attrs.clickable === 'true'
+  const password = attrs.password === 'true'
+  const role = roleOf(attrs.class ?? '', clickable)
+  // A text field's `text` is what was typed (iOS `value`), never its name; its name is content-desc
+  // or the hint (newer dumps only — API 30 writes neither for a Flutter field, which then has no label).
+  const field = role === 'TextField'
+  const parent = stack[stack.length - 1]
+  // Visible part: the frame cut to the screen AND to the parent's visible part (a scrolled row).
+  const clip = parent.visibleFrame ?? parent.frame
+  const vx1 = Math.max(frame.x, clip.x, 0)
+  const vy1 = Math.max(frame.y, clip.y, 0)
+  const vx2 = Math.min(frame.x + frame.width, clip.x + clip.width, screen.width)
+  const vy2 = Math.min(frame.y + frame.height, clip.y + clip.height, screen.height)
+  const visible = vx2 > vx1 && vy2 > vy1
+  const offscreen = !visible || frame.width === 0 || frame.height === 0
+  const clipped = !offscreen && (vx1 > frame.x || vy1 > frame.y || vx2 < frame.x + frame.width || vy2 < frame.y + frame.height)
+  const el: UiElement = {
+    // content-desc is what TalkBack reads; text is the value when both exist.
+    label: field ? desc || (attrs.hint ?? '') : desc || (password ? '' : text),
+    identifier: attrs['resource-id'] ?? '',
+    role,
+    value: password ? '' : field ? text : desc && text ? text : '',
+    enabled: attrs.enabled !== 'false',
+    clickable,
+    ...(attrs.checkable === 'true' ? { checked: attrs.checked === 'true' } : {}),
+    ...(attrs.focused === 'true' ? { focused: true } : {}),
+    ...(attrs.scrollable === 'true' ? { scrollable: true } : {}),
+    ...(password ? { password: true } : {}),
+    frame,
+    depth: stack.length - 1,
+    offscreen,
+    clipped,
+    ...(offscreen
+      ? {}
+      : {
+          visibleFrame: { x: round2(vx1), y: round2(vy1), width: round2(vx2 - vx1), height: round2(vy2 - vy1) },
+          center: { x: round2((vx1 + vx2) / 2), y: round2((vy1 + vy2) / 2) }
+        })
+  }
+  flat.push(el)
+  ;(parent.children ??= []).push(el)
+  return el
+}
+
+/** The element every tree starts from: the whole screen. */
+export const rootElement = (screen: { width: number; height: number }): UiElement => ({
+  label: '',
+  identifier: '',
+  role: 'Application',
+  value: '',
+  enabled: true,
+  clickable: false,
+  frame: { x: 0, y: 0, width: screen.width, height: screen.height },
+  depth: 0,
+  offscreen: false,
+  clipped: false,
+  children: []
+})
+
 /**
  * Parses a whole dump. `screen` is the display size in POINTS (for offscreen/clipped); `scale` is
  * pixels per point. Unparseable input yields an empty result, never a throw.
  */
 export function parseDump(xml: string, scale: number, screen: { width: number; height: number }): ParsedDump {
   const flat: UiElement[] = []
-  const root: UiElement = {
-    label: '',
-    identifier: '',
-    role: 'Application',
-    value: '',
-    enabled: true,
-    clickable: false,
-    frame: { x: 0, y: 0, width: screen.width, height: screen.height },
-    depth: 0,
-    offscreen: false,
-    clipped: false,
-    children: []
-  }
+  const root = rootElement(screen)
   const stack: UiElement[] = [root]
   let i = 0
   for (;;) {
@@ -132,54 +194,7 @@ export function parseDump(xml: string, scale: number, screen: { width: number; h
     if (!tag.startsWith('node')) continue
     const selfClosing = tag.endsWith('/')
     const attrs = parseAttributes(tag.slice(4, selfClosing ? -1 : undefined))
-    const bounds = parseBounds(attrs.bounds)
-    const s = scale > 0 ? scale : 1
-    const frame: UiFrame = bounds
-      ? { x: round2(bounds.l / s), y: round2(bounds.t / s), width: round2(Math.max(0, bounds.r - bounds.l) / s), height: round2(Math.max(0, bounds.b - bounds.t) / s) }
-      : { x: 0, y: 0, width: 0, height: 0 }
-    const desc = attrs['content-desc'] ?? ''
-    const text = attrs.text ?? ''
-    const clickable = attrs.clickable === 'true'
-    const password = attrs.password === 'true'
-    const role = roleOf(attrs.class ?? '', clickable)
-    // A text field's `text` is what was typed (iOS `value`), never its name; its name is content-desc
-    // or the hint (newer dumps only — API 30 writes neither for a Flutter field, which then has no label).
-    const field = role === 'TextField'
-    const parent = stack[stack.length - 1]
-    // Visible part: the frame cut to the screen AND to the parent's visible part (a scrolled row).
-    const clip = parent.visibleFrame ?? parent.frame
-    const vx1 = Math.max(frame.x, clip.x, 0)
-    const vy1 = Math.max(frame.y, clip.y, 0)
-    const vx2 = Math.min(frame.x + frame.width, clip.x + clip.width, screen.width)
-    const vy2 = Math.min(frame.y + frame.height, clip.y + clip.height, screen.height)
-    const visible = vx2 > vx1 && vy2 > vy1
-    const offscreen = !visible || frame.width === 0 || frame.height === 0
-    const clipped = !offscreen && (vx1 > frame.x || vy1 > frame.y || vx2 < frame.x + frame.width || vy2 < frame.y + frame.height)
-    const el: UiElement = {
-      // content-desc is what TalkBack reads; text is the value when both exist.
-      label: field ? desc || (attrs.hint ?? '') : desc || (password ? '' : text),
-      identifier: attrs['resource-id'] ?? '',
-      role,
-      value: password ? '' : field ? text : desc && text ? text : '',
-      enabled: attrs.enabled !== 'false',
-      clickable,
-      ...(attrs.checkable === 'true' ? { checked: attrs.checked === 'true' } : {}),
-      ...(attrs.focused === 'true' ? { focused: true } : {}),
-      ...(attrs.scrollable === 'true' ? { scrollable: true } : {}),
-      ...(password ? { password: true } : {}),
-      frame,
-      depth: stack.length - 1,
-      offscreen,
-      clipped,
-      ...(offscreen
-        ? {}
-        : {
-            visibleFrame: { x: round2(vx1), y: round2(vy1), width: round2(vx2 - vx1), height: round2(vy2 - vy1) },
-            center: { x: round2((vx1 + vx2) / 2), y: round2((vy1 + vy2) / 2) }
-          })
-    }
-    flat.push(el)
-    ;(parent.children ??= []).push(el)
+    const el = addElement(attrs, stack, flat, scale, screen)
     if (!selfClosing) {
       el.children = []
       stack.push(el)

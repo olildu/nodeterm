@@ -1,5 +1,5 @@
 import {
-  isDroidsim,
+  isApksim,
   simPlatformOf,
   type SimAvailability,
   type SimButton,
@@ -55,10 +55,9 @@ export const PLATFORM_BUTTONS: Record<SimPlatform, ReadonlyArray<{ name: SimButt
   ]
 }
 
-/** droidsim runs one app with no home screen, so only the buttons an app itself receives exist. */
+/** apksim has no power button; its Recents brings the one app back from the home screen. */
 export function buttonsFor(platform: SimPlatform, udid: string | undefined): ReadonlyArray<{ name: SimButton; title: string }> {
-  if (!isDroidsim(udid)) return PLATFORM_BUTTONS[platform]
-  return PLATFORM_BUTTONS.android.filter((b) => b.name === 'back' || b.name === 'volup' || b.name === 'voldown')
+  return isApksim(udid) ? PLATFORM_BUTTONS.android.filter((b) => b.name !== 'power') : PLATFORM_BUTTONS[platform]
 }
 
 /**
@@ -93,23 +92,22 @@ export function touchEdge(platform: SimPlatform, p: Point, device: Box): SimEdge
 
 /** "Booting emulator…" / "Booting simulator…": an AVD cold boot takes ~20 s, so say what is happening. */
 export function bootingTitle(platform: SimPlatform, udid?: string): string {
-  return isDroidsim(udid) ? 'Starting the app…' : `Booting ${deviceTerm(platform)}…`
+  return isApksim(udid) ? 'Starting the app…' : `Booting ${deviceTerm(platform)}…`
 }
 
 /** How long to expect, or undefined when it is over in a moment. */
 export function bootingDetail(platform: SimPlatform, udid?: string): string | undefined {
-  return platform === 'android' && !isDroidsim(udid) ? 'A cold boot takes about 20 seconds.' : undefined
+  return platform === 'android' && !isApksim(udid) ? 'A cold boot takes about 20 seconds.' : undefined
 }
 
-export const DROIDSIM_LABEL = 'droidsim (preview): native and release builds; Flutter debug needs patches'
-export const DROIDSIM_LIMITS = 'arm64 apps only. No Wi-Fi radio, Bluetooth, camera or Play Services. Use an emulator for those.'
-export const DROIDSIM_PASSWORD_WARNING = 'droidsim logs what you type. Do not enter a real password.'
+export const APKSIM_LABEL = 'Apps without an emulator (apksim)'
+export const APKSIM_LIMITS = 'Runs one app, with no emulator. No Bluetooth, camera or Play Services: use an emulator for those.'
 
 export type PickerRow =
   | { kind: 'label'; label: string }
   | { kind: 'device'; device: SimDeviceEntry; label: string; current: boolean }
   | { kind: 'empty'; label: string }
-  /** Pick an APK and run it in droidsim. `hint` = what droidsim cannot do, or why the row is off. */
+  /** Pick an APK and run it in apksim. `hint` = what apksim cannot do, or why the row is off. */
   | { kind: 'run-apk'; label: string; hint: string; disabled?: boolean }
 
 /**
@@ -122,17 +120,17 @@ export function pickerRows(input: {
   current: string | undefined
   error?: string
   availability: SimAvailability | null
-  droidsim?: SimDevicesResult['droidsim']
+  apksim?: SimDevicesResult['apksim']
 }): PickerRow[] {
-  const { devices, current, error, availability, droidsim } = input
-  const droidsimRows = (rows: PickerRow[]): PickerRow[] =>
-    droidsim
+  const { devices, current, error, availability, apksim } = input
+  const apksimRows = (rows: PickerRow[]): PickerRow[] =>
+    apksim
       ? [
-          { kind: 'label', label: DROIDSIM_LABEL },
+          { kind: 'label', label: APKSIM_LABEL },
           ...rows,
-          droidsim.ok
-            ? { kind: 'run-apk', label: 'Run an APK…', hint: DROIDSIM_LIMITS }
-            : { kind: 'run-apk', label: 'Run an APK… (droidsim not installed)', disabled: true, hint: droidsim.hint ?? 'droidsim cannot run here.' }
+          apksim.ok
+            ? { kind: 'run-apk', label: 'Run an APK…', hint: APKSIM_LIMITS }
+            : { kind: 'run-apk', label: 'Run an APK… (apksim not installed)', disabled: true, hint: apksim.hint ?? 'apksim cannot run here.' }
         ]
       : rows
   if (devices.length === 0) {
@@ -143,7 +141,7 @@ export function pickerRows(input: {
       : android
         ? 'No Android emulators found'
         : 'No iOS simulators found'
-    return [{ kind: 'empty', label: error || none }, ...droidsimRows([])]
+    return [{ kind: 'empty', label: error || none }, ...apksimRows([])]
   }
   const row = (d: SimDeviceEntry): PickerRow => ({
     kind: 'device',
@@ -153,12 +151,12 @@ export function pickerRows(input: {
   })
   const platformOf = (d: SimDeviceEntry): SimPlatform => d.platform ?? simPlatformOf(d.udid)
   const ios = devices.filter((d) => platformOf(d) === 'ios')
-  const android = devices.filter((d) => platformOf(d) === 'android' && !isDroidsim(d.udid))
-  const instances = devices.filter((d) => isDroidsim(d.udid))
-  if (android.length === 0 && instances.length === 0 && !droidsim) return ios.map(row)
+  const android = devices.filter((d) => platformOf(d) === 'android' && !isApksim(d.udid))
+  const instances = devices.filter((d) => isApksim(d.udid))
+  if (android.length === 0 && instances.length === 0 && !apksim) return ios.map(row)
   return [
     ...(ios.length ? [{ kind: 'label' as const, label: 'iOS simulators' }, ...ios.map(row)] : []),
     ...(android.length ? [{ kind: 'label' as const, label: 'Android emulators' }, ...android.map(row)] : []),
-    ...droidsimRows(instances.map(row))
+    ...apksimRows(instances.map(row))
   ]
 }

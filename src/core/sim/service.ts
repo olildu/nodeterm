@@ -5,7 +5,7 @@ import { IPC } from '../../shared/ipc'
 import {
   SIM_QUALITY,
   combineSimViews,
-  isDroidsim,
+  isApksim,
   isQuietEligible,
   normalizeSimUdid,
   normalizeSimViewOptions,
@@ -810,7 +810,7 @@ export function createSimService(deps: SimServiceDeps) {
   async function bootDevice(rawUdid: unknown, opts: SimBootOptions = {}): Promise<{ ok: boolean; error?: string }> {
     const udid = normalizeSimUdid(rawUdid)
     if (!udid) return { ok: false, error: 'That is not a simulator id.' }
-    if (simPlatformOf(udid) === 'android') return bootAndroid(udid, isDroidsim(udid) ? opts : {})
+    if (simPlatformOf(udid) === 'android') return bootAndroid(udid, isApksim(udid) ? opts : {})
     if (!deps.isDarwin) return { ok: false, error: 'The iOS Simulator needs macOS with Xcode installed.' }
     return deps.boot(udid)
   }
@@ -857,8 +857,8 @@ export function createSimService(deps: SimServiceDeps) {
     const parts = (await Promise.all([ios, android])).filter((r): r is SimDevicesResult => r !== null)
     const devices = parts.flatMap((r) => r.devices)
     const errors = parts.map((r) => r.error).filter((e): e is string => !!e)
-    const droidsim = parts.find((r) => r.droidsim)?.droidsim
-    return { devices, ...(droidsim ? { droidsim } : {}), ...(errors.length && devices.length === 0 ? { error: errors.join('; ') } : {}) }
+    const apksim = parts.find((r) => r.apksim)?.apksim
+    return { devices, ...(apksim ? { apksim } : {}), ...(errors.length && devices.length === 0 ? { error: errors.join('; ') } : {}) }
   }
 
   /** Quit every helper now (app quit). stdin EOF would end them anyway if the process died first. */
@@ -944,12 +944,12 @@ export function parseAndroidList(stdout: string): SimDevicesResult {
   } catch {
     return { devices: [], error: 'The Android emulator helper returned an unreadable list.' }
   }
-  const body = raw && typeof raw === 'object' ? (raw as { devices?: unknown; droidsim?: unknown }) : {}
-  const found = body.droidsim as { ok?: unknown; hint?: unknown } | undefined
-  const droidsim = found && typeof found === 'object'
-    ? { droidsim: { ok: found.ok === true, ...(typeof found.hint === 'string' ? { hint: found.hint.slice(0, 200) } : {}) } }
+  const body = raw && typeof raw === 'object' ? (raw as { devices?: unknown; apksim?: unknown }) : {}
+  const found = body.apksim as { ok?: unknown; hint?: unknown } | undefined
+  const apksim = found && typeof found === 'object'
+    ? { apksim: { ok: found.ok === true, ...(typeof found.hint === 'string' ? { hint: found.hint.slice(0, 200) } : {}) } }
     : {}
-  if (!Array.isArray(body.devices)) return { devices: [], ...droidsim }
+  if (!Array.isArray(body.devices)) return { devices: [], ...apksim }
   const devices: SimDeviceEntry[] = []
   for (const d of body.devices) {
     if (!d || typeof d !== 'object') continue
@@ -966,7 +966,7 @@ export function parseAndroidList(stdout: string): SimDevicesResult {
       ...(typeof r.serial === 'string' && /^emulator-\d{1,5}$/.test(r.serial) ? { serial: r.serial } : {})
     })
   }
-  return { devices, ...droidsim }
+  return { devices, ...apksim }
 }
 
 export function registerSimIpc(): SimService {

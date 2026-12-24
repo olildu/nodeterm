@@ -437,7 +437,7 @@ describe('stream policy', () => {
     r.svc.attach(1, UDID, 'a', { level: 'active', scale: 0.5 })
     await settle()
     const c = r.children[0]
-    expect(c.last('stream')).toMatchObject({ on: true, maxFps: 60, scale: 0.5, quality: 0.7, quiet: true })
+    expect(c.last('stream')).toMatchObject({ on: true, maxFps: 60, scale: 0.5, quality: 0.88, quiet: true })
     r.svc.setView(1, UDID, 'a', { level: 'background', scale: 0.5 })
     expect(c.last('stream')).toMatchObject({ on: true, maxFps: 8 })
     r.svc.setView(1, UDID, 'a', { level: 'off' })
@@ -658,8 +658,8 @@ describe('parseAndroidList', () => {
   it('keeps only valid android entries and a well-formed adb serial', async () => {
     const { parseAndroidList } = await import('./service')
     const out = parseAndroidList(
-      JSON.stringify({ droidsim: { ok: false, hint: 'install it' }, devices: [
-        { udid: 'droidsim:calc', name: 'Calculator', runtime: 'droidsim', state: 'Booted' },
+      JSON.stringify({ apksim: { ok: false, hint: 'install it' }, devices: [
+        { udid: 'apksim:calc', name: 'Calculator', runtime: 'apksim', state: 'Booted' },
         { udid: 'android:Pixel_6', name: 'Pixel 6', runtime: 'Android 14', state: 'Booted', serial: 'emulator-5556', deviceType: 'pixel_6' },
         { udid: 'android:Old', name: 'Old', state: 'Shutdown', serial: 'emulator-5554; rm -rf /' },
         { udid: UDID, name: 'not android' },
@@ -667,9 +667,9 @@ describe('parseAndroidList', () => {
         'junk'
       ] })
     )
-    expect(out.droidsim).toEqual({ ok: false, hint: 'install it' })
+    expect(out.apksim).toEqual({ ok: false, hint: 'install it' })
     expect(out.devices).toEqual([
-      { udid: 'droidsim:calc', name: 'Calculator', runtime: 'droidsim', booted: true, platform: 'android' },
+      { udid: 'apksim:calc', name: 'Calculator', runtime: 'apksim', booted: true, platform: 'android' },
       { udid: 'android:Pixel_6', name: 'Pixel 6', runtime: 'Android 14', booted: true, platform: 'android', deviceType: 'pixel_6', serial: 'emulator-5556' },
       { udid: 'android:Old', name: 'Old', runtime: 'Android', booted: false, platform: 'android' }
     ])

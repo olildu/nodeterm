@@ -80,7 +80,6 @@ import {
   deviceTerm,
   fallbackDeviceBox,
   nodePlatform,
-  DROIDSIM_PASSWORD_WARNING,
   bootingDetail,
   buttonsFor,
   pickerRows,
@@ -487,7 +486,6 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
     const res = await sim.runApk().catch(() => ({ ok: false as const, error: 'The app could not be started.' }))
     if (res.ok) {
       pickDevice({ udid: res.udid, name: res.name, runtime: '', booted: false, platform: 'android' })
-      say(DROIDSIM_PASSWORD_WARNING)
     } else if (res.error) say(res.error)
   }, [sim, pickDevice]) // eslint-disable-line react-hooks/exhaustive-deps
   const openPicker = useCallback(
@@ -495,16 +493,16 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
       const r = anchor.getBoundingClientRect()
       let devices: SimDeviceEntry[] = []
       let error = ''
-      let droidsim: SimDevicesResult['droidsim']
+      let apksim: SimDevicesResult['apksim']
       try {
         const res = await sim.devices()
         devices = Array.isArray(res.devices) ? res.devices : []
         error = res.error ?? ''
-        droidsim = res.droidsim
+        apksim = res.apksim
       } catch {
         error = 'Could not list devices.'
       }
-      const items: MenuItem[] = pickerRows({ devices, current: udid, error, availability, droidsim }).map((row) =>
+      const items: MenuItem[] = pickerRows({ devices, current: udid, error, availability, apksim }).map((row) =>
         row.kind === 'label'
           ? { type: 'label', label: row.label }
           : row.kind === 'empty'

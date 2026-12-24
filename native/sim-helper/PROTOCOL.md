@@ -141,35 +141,24 @@ Differences, all MEASURED on emulator 36.6.11 (API 30 Nexus 7, API 30 Pixel):
   `input text` each — `input text` of a whole string drops characters into Flutter). About 0.5 s per call, so
   keys are slower there. It never edits the AVD's config.
 * **Exit codes**: 3 already attached, 4 not an AVD / malformed id, 5 no Android SDK (`no-android-sdk`).
-* `list` → `{devices: [{udid, name, runtime ("Android 11"), state, deviceType, serial?}], droidsim: {ok, hint?}}`: one
-  row per AVD (`emulator -list-avds`) and per droidsim instance; `hint` says how to install droidsim.
+* `list` → `{devices: [{udid, name, runtime ("Android 11"), state, deviceType, serial?}], apksim: {ok, hint?}}`: one
+  row per AVD (`emulator -list-avds`) and per app nodeterm ran with apksim; `hint` says how to install apksim.
 
-## droidsim (`android-helper attach droidsim:<instance>`)
+## apksim (`android-helper attach apksim:<name>`)
 
-Google's Android-on-Mac runtime (a preview): one app as one Mac process, no VM, no home screen, no adb. Same
-protocol; bodies carry `platform: "android"`. MEASURED on droidsim 0.1.0-bazel (Android CLI 1.1.17205650), M4:
+One Android app as a Mac process (https://apksim.dev, Apple silicon), behind the same protocol; bodies carry
+`platform: "android"`. MEASURED on apksim 0.104.0, M4:
 
-* **Transport**: the instance's `~/.apksim/run/<instance>/control.sock`. One request per connection: send a line,
-  half-close, read `OK <bytes>\n<payload>` or `ERR <message>\n`. ~0.1 ms; the `android` command takes ~600 ms and
-  only starts instances. Requests run one at a time, so `swipe` is sent as steps, never as droidsim's own.
-* **`boot`** takes `apk` (installs and starts it; replaces a running app this helper started) and `profile`. With
-  neither, the installed app starts again with its last screen. A second start on a live instance does not fail,
-  it fights over the socket, so it is refused here. Live ~1.2 s later. `boot-failed` carries droidsim's own reason.
-* **Frames, live** (`src/window-feed.ts`): `sim-helper window <pid> <displayW> <displayH>` copies the app's own window
-  with ScreenCaptureKit (~60 fps), crops the title bar and writes the same type-1 frames. stdin takes `stream` and
-  `{cmd:"display",w,h}`; it reports `{event:"window",state}`: `live`, `hidden`, `no-permission` (Screen Recording),
-  `no-window`, `failed`. Anything but `live` means screenshots, with a `notice` on the device body saying why. A covered
-  window keeps drawing (measured); a minimised one is `hidden`. Instances start with `--window --fixed-size` (macOS
-  resized a phone's display to 2625x1283 without it) and `SDL_MAC_BACKGROUND_APP=1` (or the window takes the keyboard).
-* **Frames, by screenshot**: droidsim has no stream. `layers` (0.1 ms) carries a counter per app buffer; when it changes, `screenshot`
-  (~49 ms, PNG) is taken and re-encoded. Capture→stdout is ~65 ms
-  for a native-view app; a Flutter release app scrolled at ~15 fps with ~100 ms.
-  The limit is droidsim's own PNG encoding: up to ~100 ms per picture on a busy or large screen (~8-10 fps), with no
-  setting for it, and every other request waits behind it. So `touch` moves still waiting are merged into the newest
-  one: without that, a one-second drag ended two seconds late. droidsim logs every request, so an
-  idle screen is polled at 4 Hz.
-* **`text`** goes one character per request, never through a clipboard. droidsim logs what is typed.
-* **`button`**: `back`, `volup`, `voldown` only. **`key`**: ctrl/alt/cmd/shift are applied.
-* **`describe`** reads `dump-views` (a few ms). An app that draws itself (Flutter, games) has no labels there and
-  answers `describe-failed` with a sentence.
-  Release builds rename Flutter's view class, so a childless app-owned view that fills the screen counts too. The dump does not mark password fields; they are told by name.
+* **Channel**: one-line commands and replies on 127.0.0.1 (`~/Library/Application Support/apksim/tmp/<pid>/control.port`),
+  answered in order. `error:`, `unknown …`, `usage:` and `not found` are refusals. Input and reads use a connection each.
+* **`boot {apk?, profile?}`**: with an APK, copies it, replaces a run that is up and starts it; without, starts the saved
+  one again. Live ~1 s later. `profile` is a screen: `phone`, `galaxy-s25`, `411x891@2`, `1200x1920px@320dpi`; it is
+  remembered. `boot-failed` carries apksim's own reason, also when a running app ends by itself with an error.
+* **Frames**: `stream <quality> bars` turns a connection into JPEG frames, sent only when the picture changes, forwarded
+  as they are. `viewport w h` scales by whole factors only, so a frame is never smaller than asked, often larger. 60 fps
+  while scrolling at 822x1782, ~4 ms from presented to stdout. The app is capped at 60 fps (`maxfps`).
+* **Input**: under 1 ms per touch. `text` is `type64`, never the clipboard; apksim logs its length, not the text. `key`
+  presses and releases on `down`; Escape is Back, Cmd is Ctrl. Buttons: back, home, recents (brings the app back),
+  volup, voldown. After Back or Home, a tap on the home screen brings the app back.
+* **`describe`** reads `nodes tree`, which turns accessibility on, so Flutter labels are there in release builds too.
+* **`quit`** ends the app (~0.3 s). The APK copy and the app's data stay.

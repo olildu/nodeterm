@@ -391,7 +391,7 @@ import { nativeImageWallpaperOps } from './wallpaper-native-image'
 import { registerRunConfigIpc, stopAllRunWatches } from '../core/run-service'
 import { disposeSim, registerSimIpc } from '../core/sim/service'
 import { createOpenSimulatorPrep, createSimControl } from '../core/sim/control'
-import { droidsimIdForApk } from '../core/sim/droidsim-id'
+import { apksimIdForApk } from '../core/sim/apksim-id'
 import { FLOW_YAML_MAX_BYTES } from '../core/sim/flow-yaml'
 import { createSimLinkLedger } from '../core/sim/links'
 import { canContextLink } from '../shared/agents/config'
@@ -1784,9 +1784,9 @@ app.whenReady().then(async () => {
     const picked = await dialog.showOpenDialog({ properties: ['openFile'], filters: [{ name: 'Android app', extensions: ['apk'] }] })
     const apk = picked.canceled ? undefined : picked.filePaths[0]
     if (!apk) return { ok: false }
-    const udid = droidsimIdForApk(apk)
+    const udid = apksimIdForApk(apk)
     const res = await simService.boot(udid, { apk })
-    return res.ok ? { ok: true, udid, name: basename(apk) } : { ok: false, error: res.error ?? 'droidsim could not start the app.' }
+    return res.ok ? { ok: true, udid, name: basename(apk) } : { ok: false, error: res.error ?? 'apksim could not start the app.' }
   })
   registerSimulatorIpc()
   // A node of an SSH project would show THIS machine's devices inside another machine's project.

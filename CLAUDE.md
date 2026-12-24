@@ -8056,28 +8056,28 @@ only learned a platform, not a second protocol. Rules a refactor must not undo:
   the node in an Electron window, packaged builds, the adb typing route into a Flutter field (the
   route is the one the Flutter spike saw work; nt_smoke_30 smoke ran 17/17 with keyboard on AND off).
 
-### droidsim (preview): an Android app without an emulator
+### apksim: an Android app without an emulator
 
-Google's Android-on-Mac runtime (`ANDROID_CLI_APKSIM=1 android apksim`), as a second Android choice in the same
-node. Id `droidsim:<instance>`, platform `android`, driven by the SAME `android-helper` (`src/droidsim.ts`; wire
-facts and measurements in PROTOCOL.md → "droidsim"). Rules a refactor must not undo:
-- **Never the default.** `open-simulator` without `--udid` skips running instances; the emulator path is unchanged.
-- **Availability is read from the disk, never by running the command**: with the pack missing, any
-  `android apksim` call downloads ~600 MB. The verdict and the install hint ride the device list
-  (`SimDevicesResult.droidsim`); the picker shows the row disabled with that hint.
-- **Only the control socket at runtime.** The `android` command costs ~600 ms per call. It starts instances only.
-- **An instance that answers is never started again**, and only a run nodeterm started is stopped or replaced.
+[apksim](https://apksim.dev) (open source, Homebrew cask) runs ONE Android app as a Mac process, as a second Android
+choice in the same node. Id `apksim:<name>`, platform `android`, driven by the SAME `android-helper` (`src/apksim.ts`;
+wire facts and measurements in PROTOCOL.md → "apksim"). It replaced droidsim (2026-12), whose graphics library
+deadlocked, which could not read Flutter labels, and which had no stream (the picture was a copy of its window). A saved
+`droidsim:` id is no longer a device id, so such a node opens with the picker. Rules a refactor must not undo:
+- **Never the default.** `open-simulator` without `--udid` skips running apps; the emulator path is unchanged.
+- **nodeterm starts and stops only its own runs.** A run carries `APKSIM_OWNER=nodeterm:<name>`, which apksim writes to
+  its `launch.info`; that is also how a new helper finds a run after a crash. Other people's apksim runs are never listed.
+- **Each name owns an APK copy and an app-data slot**: `~/Library/Application Support/nodeterm-apksim/<name>/` and
+  `--data-slots nt<hash>`. Boot without an APK starts the copy again, still signed in. `apksim serve` was not used
+  because it erases a session's data when the viewer leaves.
+- **Always `--headless` and `--no-autofill`** (never the owner's saved sign-ins). The control port is on 127.0.0.1.
 - **An APK path comes from the user or a verified agent, never from a project file**: starting one runs its native
-  code as a Mac process. `project.json` holds only the instance name, and Boot starts what is installed HERE. The
-  renderer never sends a path (`sim:run-apk` opens the dialog in main).
-- **The live picture is a copy of the app's own window** (`sim-helper window`); screenshots are the fallback, never the
-  other way round. droidsim spends up to 100 ms on PNG encoding per screenshot and answers one request at a time, so
-  while the window is live nothing may poll `screenshot`. Needs the Screen Recording permission, which macOS ties to
-  the main executable's hash (unchanged between builds on one Electron version). Agents in tmux do not inherit it.
-- **Limits, stated**: arm64 only; no home, recents, power, Play Services, adb or Maestro. Flutter: release builds
-  only (Obtainium runs, ~15 fps; LocalSend build 663 crashes, SIGBUS in libflutter), and `--describe` cannot read their labels.
-- **Verified** with `control.realdroidsim.test.ts` (`NODETERM_TEST_DROIDSIM_APK=<native app>`). **Not verified**: the
-  window copy against a real window from inside the app (tests use a stand-in, for want of the permission).
+  code as a Mac process. `project.json` holds only the name, and Boot starts what is saved HERE. The renderer never
+  sends a path (`sim:run-apk` opens the dialog in main).
+- **A control command is split at spaces**: text goes as `type64`, and a screenshot path must have none.
+- **Limits, stated**: Apple silicon only; no power button, Bluetooth, camera, Play Services or Maestro, and no adb
+  serial in the device list (apksim can open an adb port; nodeterm does not ask for one).
+- **Verified** with `control.realapksim.test.ts` (`NODETERM_TEST_APKSIM_APK=<app.apk>`), on a Compose app and a Flutter
+  profile build. **Not verified**: hours-long runs, and rotating while a node is open.
 
 ## Node colors (one palette, two sections)
 

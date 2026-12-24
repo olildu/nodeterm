@@ -61,10 +61,6 @@ BOOL sh_capture_streaming(void);
 /// One still. fmt: 1 = JPEG, 2 = PNG. Returns nil with *err on failure.
 NSData *sh_capture_screenshot(int fmt, double scale, double quality, int *w, int *h, NSString **err);
 
-// window.m -----------------------------------------------------------------------------------
-/// Streams a live copy of `pid`'s app window (a `w`x`h` px display). Returns only on a usage error.
-int sh_window_main(int pid, double w, double h);
-
 // input.m ------------------------------------------------------------------------------------
 BOOL sh_input_setup(id dev, NSString **err);
 void sh_input_teardown(void);

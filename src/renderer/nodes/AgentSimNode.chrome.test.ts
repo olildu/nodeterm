@@ -94,7 +94,7 @@ describe('platform switch (iOS simulator / Android emulator)', () => {
     expect(tsx).not.toContain('edgeFor(')
   })
   it('builds the picker from the sectioned rows and says what a boot is doing', () => {
-    expect(tsx).toContain('pickerRows({ devices, current: udid, error, availability, droidsim })')
+    expect(tsx).toContain('pickerRows({ devices, current: udid, error, availability, apksim })')
     expect(tsx).toContain('bootingTitle(platform, udid)')
   })
 })

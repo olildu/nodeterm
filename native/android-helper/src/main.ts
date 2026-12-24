@@ -4,9 +4,9 @@
  * service, the `sim` verb and the Simulator node treat an AVD exactly like an iOS device.
  *
  *   android-helper --version
- *   android-helper list                     → JSON {devices: [{udid, name, runtime, state, deviceType}], droidsim: {ok, hint?}}
+ *   android-helper list                     → JSON {devices: [{udid, name, runtime, state, deviceType}], apksim: {ok, hint?}}
  *   android-helper attach android:<avd>     → the protocol on stdin/stdout
- *   android-helper attach droidsim:<name>   → the same, for a droidsim instance (droidsim.ts)
+ *   android-helper attach apksim:<name>   → the same, for an apksim app (apksim.ts)
  *
  * Runs under Electron's Node (`ELECTRON_RUN_AS_NODE=1`) or plain Node. Screen and input go through
  * the emulator's gRPC endpoint (`streamScreenshot`, `sendTouch`, `sendKey`); the accessibility tree
@@ -59,7 +59,7 @@ import {
 import { hitTest, parseDump, stripChildren } from './uiautomator'
 import { encodeWait } from './pacing'
 import { CmdError, MSG_FRAME, MSG_IMAGE, clamp, event, log, releaseLock, sendJson, sharp, sleep, takeLock, writeMsg } from './wire'
-import { attachDroidsim, droidsimAvailability, isDroidsimId, listDroidsim } from './droidsim'
+import { attachApksim, apksimAvailability, isApksimId, listApksim } from './apksim'
 
 const VERSION = 'android-helper 0.1'
 
@@ -77,10 +77,10 @@ function run(bin: string, args: string[], timeoutMs = 15_000): Promise<string> {
 // ─── modes ───────────────────────────────────────────────────────────────────────────────────
 
 async function listMode(): Promise<number> {
-  const [avds, droidsim] = await Promise.all([listAvds(), listDroidsim()])
-  const found = droidsimAvailability()
+  const avds = await listAvds()
+  const found = apksimAvailability()
   process.stdout.write(
-    JSON.stringify({ devices: [...avds, ...(found.ok ? droidsim : [])], droidsim: found.ok ? { ok: true } : found }) + '\n'
+    JSON.stringify({ devices: [...avds, ...(found.ok ? listApksim() : [])], apksim: found.ok ? { ok: true } : found }) + '\n'
   )
   return 0
 }
@@ -964,11 +964,11 @@ async function main(): Promise<void> {
   }
   if (mode === 'list') process.exit(await listMode())
   if (mode === 'attach' && arg) {
-    const code = isDroidsimId(arg) ? attachDroidsim(arg) : await attachMode(arg)
+    const code = isApksimId(arg) ? attachApksim(arg) : await attachMode(arg)
     if (code !== null) process.stdout.write('', () => process.exit(code))
     return
   }
-  process.stderr.write('usage: android-helper --version | list | attach android:<avd> | attach droidsim:<instance>\n')
+  process.stderr.write('usage: android-helper --version | list | attach android:<avd> | attach apksim:<name>\n')
   process.exit(2)
 }
 

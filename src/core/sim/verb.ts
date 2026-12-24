@@ -20,8 +20,9 @@
  * whole job is acting on a device in front of the user.
  */
 import {
-  DROIDSIM_PROFILES,
-  isDroidsim,
+  APKSIM_SCREENS,
+  isApksim,
+  isApksimScreen,
   SIM_BUTTONS,
   SIM_COORD_MAX,
   SIM_HID_USAGE_MAX,
@@ -1165,12 +1166,12 @@ export interface OpenSimulatorCall {
   udid?: string
   /** A group frame id to place the node in (live canvas only). */
   group?: string
-  /** droidsim only: the APK to install and start, and the screen it gets. */
+  /** apksim only: the APK to run, and the screen it gets. */
   apk?: string
   profile?: string
 }
 
-export const OPEN_SIMULATOR_UNKNOWN_FLAG_HINT = 'open-simulator takes only --udid <device id>, --group <frame id>, and for droidsim --apk <path> and --profile <name>'
+export const OPEN_SIMULATOR_UNKNOWN_FLAG_HINT = 'open-simulator takes only --udid <device id>, --group <frame id>, and for apksim --apk <path> and --profile <name>'
 
 /**
  * The flag table for `open-simulator`. A malformed `--udid` is REFUSED by name rather than dropped:
@@ -1186,7 +1187,7 @@ export function parseOpenSimulatorArgs(args: Record<string, string>): OpenSimula
   if (args.udid !== undefined) {
     const udid = normalizeSimUdid(args.udid)
     if (!udid) {
-      return { error: 'open-simulator: --udid must be an iOS simulator UUID, android:<avd> or droidsim:<instance> (`sim --list` prints them)' }
+      return { error: 'open-simulator: --udid must be an iOS simulator UUID, android:<avd> or apksim:<instance> (`sim --list` prints them)' }
     }
     call.udid = udid
   }
@@ -1197,16 +1198,15 @@ export function parseOpenSimulatorArgs(args: Record<string, string>): OpenSimula
   }
   if (args.apk !== undefined) {
     if (!args.apk.startsWith('/') || !/\.apk$/i.test(args.apk)) return { error: 'open-simulator: --apk needs the absolute path of an .apk file' }
-    if (call.udid && !isDroidsim(call.udid)) {
-      return { error: 'open-simulator: --apk works only with droidsim. Pass --udid droidsim:<name>, or leave --udid out and a name is made from the file' }
+    if (call.udid && !isApksim(call.udid)) {
+      return { error: 'open-simulator: --apk works only with apksim. Pass --udid apksim:<name>, or leave --udid out and a name is made from the file' }
     }
     call.apk = args.apk
   }
   if (args.profile !== undefined) {
-    if (!call.apk && !isDroidsim(call.udid)) return { error: 'open-simulator: --profile works only with droidsim' }
-    const known = (DROIDSIM_PROFILES as readonly string[]).includes(args.profile)
-    if (!known && !(args.profile.startsWith('/') && args.profile.endsWith('.json'))) {
-      return { error: `open-simulator: --profile must be ${DROIDSIM_PROFILES.join(', ')} or the absolute path of a .json profile` }
+    if (!call.apk && !isApksim(call.udid)) return { error: 'open-simulator: --profile works only with apksim' }
+    if (!isApksimScreen(args.profile)) {
+      return { error: `open-simulator: --profile must be ${APKSIM_SCREENS.join(', ')}, a device name such as galaxy-s25, or a size such as 1200x1920px@320dpi` }
     }
     call.profile = args.profile
   }
@@ -1224,7 +1224,7 @@ export const SIM_PICK_DEVICE_RULES: readonly string[] = [
   'Run `sim --list` first.',
   'If you already have a linked Simulator node, use it (pass no flags) and do NOT open another.',
   'Otherwise pick a Booted device and pass `--udid <id>`.',
-  'Match the platform the user asked for: an iOS UUID is an iPhone/iPad simulator, `android:<avd>` an Android emulator, `droidsim:<name>` one app on droidsim. Use droidsim only when asked for it.',
+  'Match the platform the user asked for: an iOS UUID is an iPhone/iPad simulator, `android:<avd>` an Android emulator, `apksim:<name>` one app on apksim. Use apksim only when asked for it.',
   'With several Booted: prefer the one the project\'s app is installed on, else the newest iPhone (iOS) or newest API level (Android) — and say which one you picked.',
   'With none Booted: choose the newest runtime of that platform, run `open-simulator --udid <it>`, then `sim --boot`.',
   'Never open a second Simulator node for a device that already has one (`sim --list` shows which nodes show each device).'
@@ -1244,12 +1244,11 @@ export function openSimulatorDocLines(): string[] {
     '  the user can watch it. It never switches the user\'s project tab. ' + OPEN_SIMULATOR_DEVICE_NOTE,
     '  `--group` places it in a group frame of the project on screen. A malformed `--udid` is refused.',
     '  The reply names the node id and the bound device; then `sim` works with no flag.',
-    '  droidsim (preview; Google\'s Android-on-Mac runtime, Apple silicon) starts ONE app in seconds with no emulator:',
-    '  `--apk /abs/app.apk` installs and starts it (arm64 APKs only; again = update and restart), in the instance',
-    `  \`--udid droidsim:<name>\` or one named after the file. \`--profile ${DROIDSIM_PROFILES.join('|')}\` (or a .json file) sets the screen.`,
-    '  It has no home screen, no Play Services and no adb: only `--press back|volup|voldown`, and no Maestro. A Flutter app',
-    '  runs in RELEASE mode only and draws its own screen, so `--describe` and labels fail there: use `--screenshot` and',
-    '  `--tap x,y`. droidsim writes typed text to the app\'s log, so never type a real password into it.',
+    '  apksim (Apple silicon Macs) starts ONE Android app in a second or two with no emulator: `--apk /abs/app.apk` runs it',
+    '  (again = replace and restart, app data kept), under the name `--udid apksim:<name>` or one made from the file.',
+    `  \`--profile ${APKSIM_SCREENS.join('|')}\`, a device name or a size such as \`1200x1920px@320dpi\` sets the screen. Every \`sim\` verb`,
+    '  works, labels of Flutter apps included; `--press recents` brings the app back from the home screen. No Bluetooth,',
+    '  camera or Play Services, and no Maestro: use an emulator for those.',
     ...simPickDeviceDocLines('  ')
   ]
 }

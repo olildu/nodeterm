@@ -1,7 +1,7 @@
 /**
  * What both controllers in this helper share: the stdio framing of native/sim-helper/PROTOCOL.md,
  * nodeterm's `sharp`, and the one-controller-per-device lock. `main.ts` drives an AVD over gRPC and
- * adb; `droidsim.ts` drives a droidsim instance over its control socket.
+ * adb; `apksim.ts` drives an app run by apksim over its control port.
  */
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
