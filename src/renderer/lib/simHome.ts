@@ -22,8 +22,24 @@ export function homeOf(saved: ApksimDeviceKey | undefined, udid: string | undefi
   return APKSIM_DEVICES.find(({ key }) => HOME_BOX[key].width === short && HOME_BOX[key].height === long)?.key
 }
 
-export const appsOn = (home: ApksimDeviceKey, apps: readonly SimApp[]): SimApp[] =>
-  apps.filter((a) => a.screen === home).sort((a, b) => a.name.localeCompare(b.name) || a.udid.localeCompare(b.udid))
+/**
+ * Whose notifications a node shows. A node with a home screen: every app's on it. One opened straight on an app:
+ * that app's only, and only while it runs, so it does not keep the other nodes' apps running.
+ */
+export function bayScope(
+  saved: ApksimDeviceKey | undefined,
+  udid: string | undefined,
+  screen: Box | undefined,
+  live: boolean
+): { home?: ApksimDeviceKey; only?: string } {
+  if (saved) return { home: saved }
+  const home = live ? homeOf(undefined, udid, screen) : undefined
+  return home ? { home, only: udid } : {}
+}
+
+/** The apps of a home screen, or just `only` of them. */
+export const appsOn = (home: ApksimDeviceKey, apps: readonly SimApp[], only?: string): SimApp[] =>
+  apps.filter((a) => (only ? a.udid === only : a.screen === home)).sort((a, b) => a.name.localeCompare(b.name) || a.udid.localeCompare(b.udid))
 
 export interface BayItem {
   app: SimApp

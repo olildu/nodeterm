@@ -89,7 +89,7 @@ import {
   screenCornerFraction,
   touchEdge
 } from '../lib/simPlatform'
-import { HOME_BOX, homeLabel, homeOf, type BayItem } from '../lib/simHome'
+import { bayScope, HOME_BOX, homeLabel, homeOf, type BayItem } from '../lib/simHome'
 import { SimNotificationBay } from './SimNotificationBay'
 import { SimBanners, SimHomeScreen } from './SimHomeScreen'
 import { useSimHome } from './useSimHome'
@@ -271,7 +271,8 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   const device = status?.device
   const savedHome = normalizeSimHome(data.simHome)
   const atHome = !!savedHome && !udid
-  const home = homeOf(savedHome, udid, device && { width: device.pointWidth, height: device.pointHeight })
+  const screen = device && { width: device.pointWidth, height: device.pointHeight }
+  const home = homeOf(savedHome, udid, screen)
   const platform = savedHome ? 'android' : nodePlatform(udid, device)
   const term = deviceTerm(platform)
   const deviceBox: Box =
@@ -357,7 +358,8 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
   }, [slow, say])
   const view = simView({ availability, udid, status })
   const isLive = view.kind === 'live'
-  const launcher = useSimHome(sim, id, savedHome, atHome)
+  const { home: bayHome, only } = bayScope(savedHome, udid, screen, isLive)
+  const launcher = useSimHome(sim, id, bayHome, atHome, only)
 
   // ─── the hover guard (see the header) ────────────────────────────────────────────────────
   const dwellRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -814,7 +816,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
             {buttonIcon(b.name, platform)}
           </button>
         ))}
-        {savedHome && (
+        {bayHome && (
           <button
             className="term-node__refresh agentsim-node__tool simbell nodrag"
             title={bay.length ? `Notifications (${bay.length})` : 'Notifications'}
@@ -917,10 +919,10 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
             />
           )}
 
-          {bayOpen && savedHome ? (
+          {bayOpen && bayHome ? (
             <SimNotificationBay
               items={bay}
-              style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width, height: screenBox.height, borderRadius: radius, '--dp-wide': HOME_BOX[savedHome ?? 'phone'].width } as React.CSSProperties}
+              style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width, height: screenBox.height, borderRadius: radius, '--dp-wide': HOME_BOX[bayHome ?? 'phone'].width } as React.CSSProperties}
               onOpen={openNote}
               onAction={(item, i) => void pressNote(item, i)}
               onDismiss={(items) => void dismissNotes(items)}
@@ -929,7 +931,7 @@ export function AgentSimNode({ id, data, selected, dragging }: NodeProps<CanvasN
           ) : (
             <SimBanners
               banners={launcher.banners}
-              style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width, '--dp-wide': HOME_BOX[savedHome ?? 'phone'].width } as React.CSSProperties}
+              style={{ left: screenBox.left, top: screenBox.top, width: screenBox.width, '--dp-wide': HOME_BOX[bayHome ?? 'phone'].width } as React.CSSProperties}
               onOpen={(b) => {
                 dismiss(b.id)
                 openNote(b)

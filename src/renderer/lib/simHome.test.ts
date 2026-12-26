@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SimApp  } from '@shared/sim'
 import type { SimNotification } from '@shared/simNotifications'
-import { ageOf, appsOn, bayItems, homeOf, newBanners, seenOf, timerText } from './simHome'
+import { ageOf, appsOn, bayItems, bayScope, homeOf, newBanners, seenOf, timerText } from './simHome'
 
 const app = (udid: string, name: string, screen: SimApp['screen']): SimApp => ({ udid, name, screen, running: false })
 const note = (o: Partial<SimNotification> = {}): SimNotification => ({ key: 'k', title: 'Ready', text: '', posted: 1, when: 0, actions: [], ongoing: false, ...o })
@@ -41,6 +41,20 @@ describe('banners', () => {
 })
 
 describe('the notification bay', () => {
+  it('is there for a node opened straight on an app, with that app only', () => {
+    const phone = { width: 411, height: 891 }
+    expect(bayScope(undefined, 'apksim:a', phone, true)).toEqual({ home: 'phone', only: 'apksim:a' })
+    const all = [app('apksim:a', 'Clock', 'phone'), app('apksim:b', 'Notes', 'phone')]
+    expect(appsOn('phone', all, 'apksim:a').map((a) => a.name)).toEqual(['Clock'])
+  })
+  it('has every app of a home screen, whatever is in front', () => {
+    expect(bayScope('phone', 'apksim:a', undefined, false)).toEqual({ home: 'phone' })
+  })
+  it('is not there while such an app is down, nor for other devices', () => {
+    expect(bayScope(undefined, 'apksim:a', { width: 411, height: 891 }, false)).toEqual({})
+    expect(bayScope(undefined, 'android:Nexus_7', { width: 600, height: 960 }, true)).toEqual({})
+    expect(bayScope(undefined, undefined, undefined, false)).toEqual({})
+  })
   it('mixes the apps, newest first, and drops empty and foreign ones', () => {
     const apps = [app('apksim:a', 'A', 'phone'), app('apksim:b', 'B', 'phone')]
     const notes = new Map([

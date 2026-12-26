@@ -15,14 +15,15 @@ const BANNERS_MAX = 3
 /**
  * The apps of one home screen. The node watches the app in front; this holds a second, picture-less view of
  * EVERY running app, for two reasons: core stops an app nobody watches, and a notification can come from any.
+ * With `only`, a node opened straight on an app, it holds that one alone.
  */
-export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | undefined, atHome: boolean) {
+export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | undefined, atHome: boolean, only?: string) {
   const [list, setList] = useState<SimAppsResult | null>(null)
   const [running, setRunning] = useState<ReadonlySet<string>>(new Set())
   const [notes, setNotes] = useState<ReadonlyMap<string, SimNotification[]>>(new Map())
   const [banners, setBanners] = useState<SimBanner[]>([])
   const kept = useRef(new Map<string, () => void>())
-  const apps = list && home ? appsOn(home, list.apps) : []
+  const apps = list && home ? appsOn(home, list.apps, only) : []
   const appsRef = useRef(apps)
   appsRef.current = apps
 
@@ -110,7 +111,7 @@ export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | 
       setNotes(new Map())
       setBanners([])
     }
-  }, [home, sim])
+  }, [home, only, sim])
 
   // Looked up when the home screen comes up and when the window comes back (an agent may have added an app).
   useEffect(() => {
@@ -120,12 +121,13 @@ export function useSimHome(sim: SimApi, nodeId: string, home: ApksimDeviceKey | 
     const again = (): void => void refresh()
     window.addEventListener('focus', again)
     return () => window.removeEventListener('focus', again)
-  }, [home, atHome, refresh])
+  }, [home, only, atHome, refresh])
 
+  // `home` and `only` too: a change of either let go of everything above, also of an app that is still up.
   const up = apps.filter((a) => a.running).map((a) => a.udid).join(' ')
   useEffect(() => {
     for (const udid of up.split(' ')) if (udid) keep(udid)
-  }, [up, keep])
+  }, [up, keep, home, only])
 
   return { list, apps, running, banners, bay: bayItems(apps, notes), refresh, keep, release, dismiss }
 }
